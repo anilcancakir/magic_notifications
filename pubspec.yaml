@@ -20,8 +20,9 @@ dependencies:
   flutter:
     sdk: flutter
   # 1.0.0 is the first stable core, and it ships without the broadcasting layer,
-  # which lives in `magic_socket`.
-  magic: ^1.0.0
+  # which lives in `magic_socket`. 1.3.0 is the first release with
+  # `MagicPlatform`, which `OneSignalDriver` asks for tvOS.
+  magic: ^1.3.0
   # Carries `Echo`, `BroadcastChannel` and `BroadcastEvent`, which the realtime
   # notification path subscribes through.
   magic_socket: ^1.0.0

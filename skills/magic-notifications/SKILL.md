@@ -20,7 +20,7 @@ dart run magic:dowel notifications:install
 dart run magic:dowel notifications:doctor
 ```
 
-Requires Dart >=3.13, Flutter >=3.47 and `magic` ^1.0.0. `plugin:install` registers `NotificationServiceProvider` in `lib/config/app.dart` and the commands with dowel; the package has no executable, so a command exists only after it. `notifications:install` writes `lib/config/notifications.dart` and the platform files, and wires `lib/main.dart`. Import only the barrel: `package:magic_notifications/magic_notifications.dart`.
+Requires Dart >=3.13, Flutter >=3.47 and `magic` ^1.3.0. `plugin:install` registers `NotificationServiceProvider` in `lib/config/app.dart` and the commands with dowel; the package has no executable, so a command exists only after it. `notifications:install` writes `lib/config/notifications.dart` and the platform files, and wires `lib/main.dart`. Import only the barrel: `package:magic_notifications/magic_notifications.dart`.
 
 ## Provider and config rules
 
