@@ -31,8 +31,8 @@
 | Install | `flutter pub add magic_notifications`, then `dart run magic:dowel plugin:install magic_notifications` and `dart run magic:dowel notifications:install` |
 | Import | `package:magic_notifications/magic_notifications.dart` |
 | Entry points | `Notify` (facade), `NotificationServiceProvider` (wiring), `NotificationManager`, `Notification` and `Notifiable`, `DatabaseChannel` and `PushChannel`, `PushDriver` and `OneSignalDriver`, `NotificationsListView`, `NotificationPreferencesView`, `NotificationDropdown`, `PushPrompt`; `notifications:*` (CLI) |
-| Platforms | The inbox runs wherever Flutter does. Push runs on iOS and Android (OneSignal SDK) and on web (OneSignal Web SDK); elsewhere `PushDriver.isSupported` is `false` and reachability reads `unavailable`. |
-| Requires | Dart >=3.13, Flutter >=3.47, `magic` ^1.0.0, a backend that serves the notification endpoints |
+| Platforms | The inbox runs wherever Flutter does. Push runs on iOS and Android (OneSignal SDK) and on web (OneSignal Web SDK); on tvOS and elsewhere `PushDriver.isSupported` is `false` and reachability reads `unavailable`. |
+| Requires | Dart >=3.13, Flutter >=3.47, `magic` ^1.3.0, a backend that serves the notification endpoints |
 | Dependencies | `magic`, `magic_socket`, `dowel`, `onesignal_flutter`, `wind_kit`, `material_ui`, `app_settings`, `meta` |
 | License | MIT |
 
