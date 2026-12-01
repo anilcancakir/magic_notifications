@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-01
+
 ### Fixed
 
 - **`OneSignalDriver.isSupported` is false on tvOS.** tvOS reports as iOS, so the driver answered true, yet `onesignal_flutter` has no tvOS half and every SDK call there had nothing on the other end. The driver now asks `MagicPlatform.isTvOS` first, so `initialize` throws `PLATFORM_NOT_SUPPORTED` before touching the SDK, and the push stack stays off like any other unsupported platform. iOS, Android and web behave as before. The constructor takes `isIOS` and `isAndroid` so a desktop test host can reach the iOS arm. `MagicPlatform` first ships in `magic` 1.3.0, so the `magic` floor rises to `^1.3.0`. (`lib/src/drivers/push/onesignal_driver.dart`, `test/drivers/push/onesignal_driver_test.dart`, `pubspec.yaml`)
