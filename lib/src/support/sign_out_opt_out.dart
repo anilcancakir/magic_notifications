@@ -1,11 +1,38 @@
 import 'dart:async';
 
 import 'package:magic/magic.dart';
+import 'package:meta/meta.dart';
 
 import '../drivers/push/push_driver.dart';
 import '../models/push_subscription.dart';
 import '../notification_manager.dart';
 import 'notification_log.dart';
+
+/// How long one vault write may hold up the ones after it.
+@internal
+const Duration vaultWriteLimit = Duration(seconds: 5);
+
+/// Waits for [write], and throws a [TimeoutException] past [vaultWriteLimit]:
+/// a write the platform never answers must not hold up the next person.
+/// [onLate] runs when it ends after that, over whatever was written since.
+@internal
+Future<void> boundedVaultWrite(
+  Future<void> write, {
+  required void Function() onLate,
+}) async {
+  try {
+    await write.timeout(vaultWriteLimit);
+  } on TimeoutException {
+    unawaited(
+      write.then(
+        (_) => onLate(),
+        onError: (Object e) =>
+            NotificationLog.error('A late vault write failed: $e'),
+      ),
+    );
+    rethrow;
+  }
+}
 
 /// How far the opt-out of a sign-out has come. Persisted by name.
 enum _SignOutOptOutState {
@@ -62,6 +89,13 @@ class SignOutOptOut {
   /// it.
   Future<void> _queue = Future<void>.value();
 
+  /// The vault writes so far, so that the last state is the one that stays:
+  /// [owe] writes beside the queue.
+  Future<void> _writes = Future<void>.value();
+
+  /// Whether the manager has replaced this one.
+  bool _isRetired = false;
+
   /// Whether the SDK has reported the opt-out this package made.
   ///
   /// Until it has, an opted-in device is one the opt-out has not reached: the
@@ -71,13 +105,23 @@ class SignOutOptOut {
 
   /// Records that the session now ending leaves the server's registration
   /// behind. [settle] acts on it once nobody is signed in.
-  Future<void> owe() async {
+  Future<void> owe() => owing = owing.then((_) => _owe());
+
+  /// The [owe] calls so far. The intent is removed from the vault only after
+  /// them, so a kill in between never leaves neither.
+  Future<void> owing = Future<void>.value();
+
+  Future<void> _owe() async {
     await _load();
-    if (_state != null) return;
+    if (_state != null || _isRetired) return;
 
     _state = _SignOutOptOutState.owed;
     await _persist();
   }
+
+  /// Stops this one for good: what it still has in the air neither writes to
+  /// the vault nor calls a driver.
+  void retire() => _isRetired = true;
 
   /// Brings the subscription in line with the manager's current intent.
   ///
@@ -101,6 +145,8 @@ class SignOutOptOut {
   Future<void> _settle({bool? reported}) async {
     try {
       await _load();
+      if (_isRetired) return;
+
       if (_state == _SignOutOptOutState.applied && reported != null) {
         if (!reported) {
           _confirmed = true;
@@ -147,6 +193,15 @@ class SignOutOptOut {
 
         return;
       }
+
+      // Somebody signed in during that write, and nothing was switched off.
+      // Their own settle drops what is owed, unless they are leaving too.
+      if (_manager.pushIntent != null) {
+        _state = _SignOutOptOutState.owed;
+        await _persist();
+
+        return;
+      }
     }
 
     // A throw keeps `applied`, because the call may have taken effect all the
@@ -155,6 +210,10 @@ class SignOutOptOut {
   }
 
   Future<void> _optIn() async {
+    // The person is leaving: what is stored is theirs to need, and an app
+    // killed before the sign-out ends has nothing else to go by.
+    if (_manager.isSigningOut) return;
+
     // The opt-out never happened, so there is nothing to give back; an
     // unread vault may still say otherwise.
     if (_state == _SignOutOptOutState.owed) {
@@ -182,7 +241,10 @@ class SignOutOptOut {
 
       // Again after the wait: a sign-out ends the opt-in, and another account
       // has a login of its own to land first.
-      if (_manager.pushIntent == null || !_manager.isPushIdentityConverged) {
+      if (_isRetired ||
+          _manager.isSigningOut ||
+          _manager.pushIntent == null ||
+          !_manager.isPushIdentityConverged) {
         return;
       }
 
@@ -228,12 +290,27 @@ class SignOutOptOut {
     _unsaved = true;
     if (!_known && state != _SignOutOptOutState.applied) return false;
 
+    final Future<bool> write = _writes.then((_) => _write(state));
+    _writes = write;
+
+    return write;
+  }
+
+  /// One vault write. Never throws, or it would end [_writes].
+  Future<bool> _write(_SignOutOptOutState? state) async {
+    if (_isRetired) return false;
+
     try {
-      if (state == null) {
-        await Vault.delete(vaultKey);
-      } else {
-        await Vault.put(vaultKey, state.name);
-      }
+      await boundedVaultWrite(
+        state == null
+            ? Vault.delete(vaultKey)
+            : Vault.put(vaultKey, state.name),
+        onLate: () {
+          if (_isRetired || _state == state) return;
+
+          unawaited(_persist());
+        },
+      );
       _known = true;
       _unsaved = _state != state;
 

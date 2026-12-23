@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:magic/magic.dart';
@@ -51,6 +52,9 @@ class _SwitchingPushDriver extends PushDriver {
 
   /// When set, `login` waits on it.
   Completer<void>? loginGate;
+
+  /// When set, `initialize` waits on it.
+  Completer<void>? initializeGate;
 
   /// When set, `login` throws it.
   Object? loginError;
@@ -114,7 +118,8 @@ class _SwitchingPushDriver extends PushDriver {
   }
 
   @override
-  Future<void> initialize(Map<String, dynamic> config) async {}
+  Future<void> initialize(Map<String, dynamic> config) async =>
+      initializeGate?.future;
 
   @override
   Future<void> login(String externalId) async {
@@ -177,6 +182,98 @@ class _SwitchingPushDriver extends PushDriver {
 
   @override
   Stream<PushIdentityChange> get onIdentityChanged => _identities.stream;
+}
+
+/// A vault that answers every call only after some turns of the event loop.
+class _SlowVault extends MagicVaultService {
+  _SlowVault([Map<String, String>? stored])
+    : values = <String, String>{...?stored},
+      super.forTesting();
+
+  final Map<String, String> values;
+
+  /// When set, a write or a removal that is due throws while it says so.
+  bool Function()? fails;
+
+  /// The key whose next write or removal hangs on [stuck].
+  String? stuckKey;
+  Completer<void>? stuck;
+
+  Future<void> _hangOn(String key) async {
+    if (key == stuckKey) await (stuck = Completer<void>()).future;
+  }
+
+  /// Awaited before a write that is due is made.
+  Future<void> Function()? onPut;
+
+  int getTurns = 3;
+  int putTurns = 3;
+  int removeTurns = 3;
+
+  @override
+  Future<String?> get(String key) async {
+    await _wait(getTurns);
+
+    return values[key];
+  }
+
+  @override
+  Future<void> put(String key, String value) async {
+    await _wait(putTurns);
+    await _hangOn(key);
+    if (fails?.call() ?? false) throw MagicVaultException('locked');
+    await onPut?.call();
+    values[key] = value;
+  }
+
+  @override
+  Future<void> remove(String key) async {
+    await _wait(removeTurns);
+    await _hangOn(key);
+    if (fails?.call() ?? false) throw MagicVaultException('locked');
+    values.remove(key);
+  }
+}
+
+/// A server that keeps one owner per device, whose releases are scoped to the
+/// person asking. It takes a report at once and a release some turns later.
+class _Server extends FakeNetworkDriver {
+  _Server(this._random, {this.owner});
+
+  final Random _random;
+
+  /// The external id it sends to on this device.
+  String? owner;
+
+  bool isOnline = true;
+
+  @override
+  Future<MagicResponse> post(
+    String url, {
+    dynamic data,
+    Map<String, String>? headers,
+  }) async {
+    final String person = 'user_${Auth.id()}';
+    if (!isOnline) return Http.response(null, 0);
+
+    if (url.endsWith('/release')) {
+      await _wait(_random.nextInt(6));
+      if (owner == person) owner = null;
+    } else {
+      final Map<String, dynamic> body = data as Map<String, dynamic>;
+      if (body['external_id'] == person) owner = person;
+    }
+    await _wait(_random.nextInt(6));
+
+    return super.post(url, data: data, headers: headers);
+  }
+}
+
+/// Lets [turns] turns of the event loop pass.
+Future<void> _wait(int turns) async {
+  for (int turn = 0; turn < turns; turn++) {
+    await Future<void>.delayed(Duration.zero);
+  }
 }
 
 /// A vault whose reads and writes fail while a test says so.
@@ -325,6 +422,49 @@ void main() {
       await pumpEventQueue();
 
       expect(driver.switches, <String>['optOut']);
+    });
+
+    test('covers the row of a person before the one signing out', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+
+      // The server refuses the report of `u2`, so the row is still `u1`'s,
+      // and the release of `u2` takes nothing of it.
+      network = Http.fake(<String, MagicResponse>{
+        reportPath: Http.response(null, 500),
+      });
+      await signIn('u2');
+      expect(device.disabled, isFalse);
+      await signOut();
+
+      expect(device.disabled, isTrue);
+    });
+
+    test('covers that row after a report without a subscription id', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+
+      // The report made before the SDK is ready names no device, so the
+      // server takes it and keeps the row of `u1`. The next ones are refused.
+      launch();
+      driver.ready = false;
+      goOnline(online: true);
+      await signIn('u2');
+      expect(
+        (reports().single as Map<String, dynamic>)['subscription_id'],
+        isNull,
+      );
+      network = Http.fake(<String, MagicResponse>{
+        reportPath: Http.response(null, 500),
+      });
+      driver.becomeReady();
+      await pumpEventQueue();
+      expect(device.disabled, isFalse);
+      await signOut();
+
+      expect(device.disabled, isTrue);
     });
 
     test('a sign-in of another account opts in too', () async {
@@ -898,6 +1038,556 @@ void main() {
 
       expect(driver.switches, isEmpty);
       expect(device.disabled, isTrue);
+    });
+  });
+
+  group('the last call wins', () {
+    late _SlowVault vault;
+
+    setUp(() {
+      vault = _SlowVault();
+      Magic.app.setInstance('vault', vault);
+    });
+
+    /// Everything the slow vault, the passes and the queue still have to do.
+    Future<void> settled() => pumpEventQueue(times: 100);
+
+    void holdSession(String id) => Auth.fake(
+      user: _User()
+        ..fill(<String, dynamic>{'id': id})
+        ..exists = true,
+    );
+
+    /// Signs `u1` in and leaves the device as an earlier session would, then
+    /// loses the network, so every sign-out owes an opt-out when [owed].
+    Future<void> signedIn({required bool owed}) async {
+      vault.values.clear();
+      device = _Device();
+      goOnline(online: true);
+      launch();
+      await signIn('u1');
+      await settled();
+      if (!owed) await Notify.pushState.release();
+      goOnline(online: false);
+    }
+
+    void expectHeldBy(String id, {required String reason}) {
+      expect(Notify.manager.pushIntent, 'user_$id', reason: reason);
+      expect(device.externalId, 'user_$id', reason: reason);
+      expect(device.disabled, isFalse, reason: reason);
+      expect(vault.values, <String, String>{
+        NotificationManager.pushIntentKey: 'user_$id',
+      }, reason: reason);
+    }
+
+    void expectNobody({required bool optedOut, required String reason}) {
+      expect(Notify.manager.pushIntent, isNull, reason: reason);
+      expect(device.externalId, isNull, reason: reason);
+      expect(device.disabled, optedOut, reason: reason);
+      expect(
+        vault.values[NotificationManager.pushIntentKey],
+        isNull,
+        reason: reason,
+      );
+    }
+
+    for (final bool owed in <bool>[true, false]) {
+      final String label = owed ? 'with an opt-out owed' : 'with none owed';
+
+      test('a sign-in overtakes a sign-out at once, $label', () async {
+        await signedIn(owed: owed);
+
+        final Future<void> leaving = Notify.logoutPush();
+        holdSession('u2');
+        await Notify.initializePush('user_u2');
+        await leaving;
+        await settled();
+
+        expectHeldBy('u2', reason: label);
+        expect(driver.switches, isEmpty);
+      });
+
+      test('a sign-in at any turn of a sign-out stands, $label', () async {
+        for (int turns = 0; turns < 40; turns++) {
+          for (final String next in <String>['u1', 'u2']) {
+            await signedIn(owed: owed);
+
+            final Future<void> leaving = Notify.logoutPush();
+            await _wait(turns);
+            holdSession(next);
+            await Notify.initializePush('user_$next');
+            await leaving;
+            await settled();
+
+            expectHeldBy(next, reason: '$next after $turns turns');
+          }
+        }
+      });
+
+      test('a sign-out at any turn of a sign-in stands, $label', () async {
+        for (int turns = 0; turns < 40; turns++) {
+          await signedIn(owed: owed);
+
+          holdSession('u2');
+          final Future<void> arriving = Notify.initializePush('user_u2');
+          await _wait(turns);
+          await Notify.logoutPush();
+          await arriving;
+          await settled();
+
+          // A report of `u2` whose answer never came may have arrived.
+          expectNobody(
+            optedOut: owed || reports().isNotEmpty,
+            reason: 'after $turns turns',
+          );
+        }
+      });
+
+      test('sign-out, sign-in, sign-out ends as nobody, $label', () async {
+        for (int turns = 0; turns < 20; turns++) {
+          await signedIn(owed: owed);
+
+          final Future<void> first = Notify.logoutPush();
+          await _wait(turns);
+          holdSession('u2');
+          final Future<void> arriving = Notify.initializePush('user_u2');
+          await _wait(turns);
+          final Future<void> second = Notify.logoutPush();
+          await Future.wait(<Future<void>>[first, arriving, second]);
+          await settled();
+
+          expectNobody(
+            optedOut: owed || reports().isNotEmpty,
+            reason: '$turns turns between',
+          );
+        }
+      });
+
+      test('two sign-outs end as one, $label', () async {
+        for (int turns = 0; turns < 40; turns++) {
+          await signedIn(owed: owed);
+
+          final Future<void> first = Notify.logoutPush();
+          await _wait(turns);
+          final Future<void> second = Notify.logoutPush();
+          await Future.wait(<Future<void>>[first, second]);
+          await settled();
+
+          expectNobody(optedOut: owed, reason: 'after $turns turns');
+          expect(driver.switches, owed ? <String>['optOut'] : isEmpty);
+        }
+      });
+    }
+
+    for (final String nobody in <String>['want(null)', 'a blank id']) {
+      test('$nobody after a sign-out leaves the opt-out owed', () async {
+        for (int turns = 0; turns < 20; turns++) {
+          await signedIn(owed: true);
+
+          final Future<void> leaving = Notify.logoutPush();
+          // Awaiting no turns at all would still let the sign-out move on.
+          if (turns > 0) await _wait(turns);
+          if (nobody == 'want(null)') {
+            await Notify.manager.want(null);
+          } else {
+            await Notify.manager.initializePush(
+              <String, dynamic>{},
+              externalId: '',
+            );
+          }
+          await leaving;
+          await settled();
+
+          expectNobody(optedOut: true, reason: 'after $turns turns');
+        }
+      });
+    }
+
+    test('an app killed in a sign-out that overlaps a pass is opted out by '
+        'the next launch', () async {
+      for (int lead = 0; lead < 24; lead++) {
+        for (int turns = 0; turns < 16; turns++) {
+          await signedIn(owed: true);
+
+          // The pass settles in the few microtasks between the stored reason
+          // and the intent that goes after it.
+          final MagicVaultService storing = vault;
+          vault.onPut = () async {
+            if (identical(storing, vault)) {
+              unawaited(Notify.manager.reconcilePushIdentity());
+            }
+            for (int turn = 0; turn < lead; turn++) {
+              await Future<void>.value();
+            }
+          };
+          unawaited(Notify.logoutPush());
+          await _wait(turns);
+
+          vault = _SlowVault(vault.values);
+          Magic.app.setInstance('vault', vault);
+          device = _Device()
+            ..disabled = device.disabled
+            ..externalId = device.externalId;
+          launch();
+          await Notify.logoutPush();
+          await settled();
+
+          expectNobody(optedOut: true, reason: '$lead, then $turns turns');
+        }
+      }
+    });
+
+    test('an app killed between two declarations of nobody is opted out by '
+        'the next launch', () async {
+      for (int turns = 0; turns < 32; turns++) {
+        await signedIn(owed: true);
+        vault
+          ..putTurns = 6
+          ..removeTurns = 1;
+
+        unawaited(Notify.logoutPush());
+        unawaited(
+          turns.isEven ? Notify.logoutPush() : Notify.manager.want(null),
+        );
+        await _wait(turns ~/ 2);
+
+        vault = _SlowVault(vault.values);
+        Magic.app.setInstance('vault', vault);
+        device = _Device()
+          ..disabled = device.disabled
+          ..externalId = device.externalId;
+        launch();
+        await Notify.logoutPush();
+        await settled();
+
+        expectNobody(optedOut: true, reason: 'after $turns turns');
+      }
+    });
+
+    test('a sign-out does nothing after its manager was reset', () async {
+      for (int turns = 0; turns < 30; turns++) {
+        vault = _SlowVault();
+        Magic.app.setInstance('vault', vault);
+        await signedIn(owed: true);
+        vault.values[NotificationManager.pushIntentKey] = 'user_u1';
+
+        final Future<void> leaving = Notify.logoutPush();
+        await _wait(turns);
+        Notify.forgetDrivers();
+        final _SlowVault next = _SlowVault(<String, String>{
+          NotificationManager.pushIntentKey: 'user_next',
+        });
+        Magic.app.setInstance('vault', next);
+        await leaving;
+        await settled();
+
+        expect(next.values, <String, String>{
+          NotificationManager.pushIntentKey: 'user_next',
+        }, reason: 'after $turns turns');
+        expect(Notify.manager.pushIntent, isNull);
+      }
+    });
+
+    test('any order of calls ends as the last one says', () async {
+      const int orders = 300;
+      const int firstSeed = 1;
+
+      for (int seed = firstSeed; seed < firstSeed + orders; seed++) {
+        final Random random = Random(seed);
+        final bool fails = seed % 4 == 3;
+        final bool kills = seed % 4 == 2;
+        final List<String> log = <String>[];
+        late _Server server;
+        bool isFailing = false;
+
+        /// Starts the app over what the last process left behind. Whatever
+        /// that one had in the air lands on copies nobody reads.
+        void boot(
+          Map<String, String> stored,
+          _Device handset,
+          String? owner, {
+          bool isOnline = true,
+        }) {
+          vault = _SlowVault(stored)
+            ..getTurns = random.nextInt(4)
+            ..putTurns = random.nextInt(4)
+            ..removeTurns = random.nextInt(4)
+            ..fails = (() => isFailing && random.nextBool());
+          Magic.app.setInstance('vault', vault);
+          device = _Device()
+            ..disabled = handset.disabled
+            ..externalId = handset.externalId;
+          server = _Server(random, owner: owner)..isOnline = isOnline;
+          Magic.app.setInstance('network', server);
+          launch();
+        }
+
+        String? person;
+
+        void enter(String id) {
+          person = id;
+          holdSession(id);
+          Notify.pushState.watch();
+          unawaited(Notify.initializePush('user_$id'));
+        }
+
+        void leave() {
+          person = null;
+          unawaited(Notify.logoutPush());
+          unawaited(Auth.logout());
+        }
+
+        boot(<String, String>{}, _Device(), null);
+        enter('u1');
+        await settled();
+        log.add('u1 in');
+
+        for (int step = 0; step < 6; step++) {
+          switch (random.nextInt(kills ? 6 : 5)) {
+            case 0 || 1:
+              final String id = random.nextBool() ? 'u1' : 'u2';
+              // A sign-in screen is only there for somebody signed out.
+              if (person != null) leave();
+              enter(id);
+              log.add('$id in');
+            case 2 || 3:
+              if (person != null && random.nextBool()) {
+                // The person waits for the release only so long.
+                final Future<void> release = Notify.pushState.release();
+                final int patience = random.nextInt(12);
+                await Future.any(<Future<void>>[release, _wait(patience)]);
+                log.add('release, $patience turns');
+              }
+              leave();
+              log.add('out');
+            case 4:
+              server.isOnline = !server.isOnline;
+              isFailing = fails && random.nextBool();
+              log.add('online ${server.isOnline}, failing $isFailing');
+            case 5:
+              boot(
+                vault.values,
+                device,
+                server.owner,
+                isOnline: server.isOnline,
+              );
+              log.add('killed');
+              // The next launch declares the session it finds.
+              if (person case final String id) {
+                enter(id);
+              } else {
+                unawaited(Notify.logoutPush());
+              }
+          }
+          final int turns = random.nextInt(12);
+          await _wait(turns);
+          log.add('$turns turns');
+        }
+
+        await settled();
+        isFailing = false;
+        server.isOnline = true;
+        await Notify.manager.reconcilePushIdentity();
+        await settled();
+
+        final String reason = 'seed $seed: ${log.join(', ')}';
+        final String? subject = person == null ? null : 'user_$person';
+        expect(Notify.manager.pushIntent, subject, reason: reason);
+        expect(device.externalId, subject, reason: reason);
+        if (!fails) {
+          expect(
+            vault.values[NotificationManager.pushIntentKey],
+            subject,
+            reason: reason,
+          );
+        }
+        if (subject != null) {
+          expect(device.disabled, isFalse, reason: reason);
+          expect(server.owner, subject, reason: reason);
+        } else {
+          expect(
+            server.owner == null ||
+                device.disabled ||
+                (fails && vault.values.containsKey(SignOutOptOut.vaultKey)),
+            isTrue,
+            reason: '$reason; the server sends to ${server.owner}',
+          );
+        }
+      }
+    });
+
+    testWidgets('a write that never ends holds up nobody after it', (
+      WidgetTester tester,
+    ) async {
+      for (final String stuck in <String>[
+        NotificationManager.pushIntentKey,
+        SignOutOptOut.vaultKey,
+      ]) {
+        vault = _SlowVault()..getTurns = 0;
+        Magic.app.setInstance('vault', vault);
+        device = _Device();
+        goOnline(online: true);
+        launch();
+        holdSession('u1');
+        unawaited(Notify.initializePush('user_u1'));
+        await tester.pump(const Duration(seconds: 1));
+
+        // The sign-out hangs on the first write of [stuck], the sign-in after
+        // it finds a vault that works again.
+        vault.stuckKey = stuck;
+        unawaited(Notify.logoutPush());
+        await tester.pump(const Duration(seconds: 1));
+        vault.stuckKey = null;
+        holdSession('u2');
+        unawaited(Notify.initializePush('user_u2'));
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(device.externalId, 'user_u2', reason: stuck);
+        expect(device.disabled, isFalse, reason: stuck);
+        expect(
+          vault.values[NotificationManager.pushIntentKey],
+          'user_u2',
+          reason: stuck,
+        );
+        expect(Notify.manager.isSigningOut, isFalse, reason: stuck);
+      }
+    });
+
+    testWidgets('a write that ends after the wait does not have the last '
+        'word', (WidgetTester tester) async {
+      Config.set('notifications.push_state.release_path', null);
+      launch();
+      vault.stuckKey = NotificationManager.pushIntentKey;
+      holdSession('u1');
+      unawaited(Notify.initializePush('user_u1'));
+      await tester.pump(const Duration(seconds: 1));
+      final Completer<void> late = vault.stuck!;
+      vault.stuckKey = null;
+      unawaited(Notify.logoutPush());
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(seconds: 1));
+
+      late.complete();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(Notify.manager.pushIntent, isNull);
+      expect(vault.values[NotificationManager.pushIntentKey], isNull);
+    });
+
+    testWidgets('a removal that ends late does not take the reason stored '
+        'since', (WidgetTester tester) async {
+      Future<void> pass([int seconds = 1]) async {
+        await tester.pump(Duration(seconds: seconds));
+        await tester.pump(const Duration(seconds: 1));
+      }
+
+      launch();
+      holdSession('u1');
+      unawaited(Notify.initializePush('user_u1'));
+      await pass();
+      unawaited(Notify.logoutPush());
+      await pass();
+      expect(vault.values[SignOutOptOut.vaultKey], 'applied');
+
+      // The sign-in opts in again, and the removal of the reason hangs.
+      vault.stuckKey = SignOutOptOut.vaultKey;
+      unawaited(Notify.initializePush('user_u1'));
+      await pass();
+      final Completer<void> late = vault.stuck!;
+      vault.stuckKey = null;
+      expect(device.disabled, isFalse);
+      await pass(6);
+
+      unawaited(Notify.logoutPush());
+      await pass();
+      expect(device.disabled, isTrue);
+      expect(vault.values[SignOutOptOut.vaultKey], 'applied');
+
+      late.complete();
+      await pass();
+      expect(vault.values[SignOutOptOut.vaultKey], 'applied');
+    });
+
+    test('a login after the release of a guest is declared', () async {
+      // Nobody was declared, and the vault has not been read in this launch.
+      final Future<void> release = Notify.logoutPush();
+      holdSession('u1');
+      await Notify.initializePush('user_u1');
+      await release;
+      await settled();
+
+      expectHeldBy('u1', reason: 'guest');
+      expect(driver.switches, isEmpty);
+    });
+
+    test('writes reach the vault in the order of the calls', () async {
+      // Without an opt-out to store, which would wait for the same vault.
+      Config.set('notifications.push_state.release_path', null);
+      vault.putTurns = 20;
+      holdSession('u1');
+      final Future<void> arriving = Notify.initializePush('user_u1');
+      await _wait(6);
+      expect(Notify.manager.pushIntent, 'user_u1');
+
+      await Notify.logoutPush();
+      await arriving;
+      await settled();
+
+      expect(vault.values[NotificationManager.pushIntentKey], isNull);
+    });
+
+    test('a sign-in overtaken by a sign-out asks for nothing', () async {
+      Config.set(NotificationManager.autoRequestOnLoginKey, true);
+      addTearDown(
+        () => Config.set(NotificationManager.autoRequestOnLoginKey, null),
+      );
+      device.permission = PushPermissionState.notDetermined;
+
+      final Future<void> arriving = Notify.initializePush('user_u1');
+      await Notify.logoutPush();
+      await arriving;
+      await settled();
+
+      expect(device.permission, PushPermissionState.notDetermined);
+    });
+
+    test('an initialisation is ordered by its call, not by its end', () async {
+      await signedIn(owed: true);
+      driver.initializeGate = Completer<void>();
+
+      final Future<void> arriving = Notify.manager.initializePush(
+        <String, dynamic>{},
+        externalId: 'user_u2',
+      );
+      await Notify.logoutPush();
+      driver.initializeGate!.complete();
+      await arriving;
+      await settled();
+
+      expectNobody(optedOut: true, reason: 'signed out last');
+    });
+
+    test('an initialisation that fails does not keep the person who '
+        'left', () async {
+      await signedIn(owed: false);
+      driver.initializeGate = Completer<void>();
+
+      final Future<void> leaving = Notify.logoutPush();
+      final Future<void> arriving = Notify.manager.initializePush(
+        <String, dynamic>{},
+        externalId: 'user_u2',
+      );
+      final Future<void> refused = expectLater(arriving, throwsStateError);
+      await _wait(10);
+      driver.initializeGate!.completeError(StateError('no SDK'));
+      await refused;
+      await leaving;
+      await settled();
+
+      expect(Notify.manager.pushIntent, 'user_u2');
     });
   });
 
