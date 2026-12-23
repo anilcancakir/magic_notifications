@@ -1,10 +1,35 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:magic/magic.dart';
+import 'package:magic/magic.dart' hide TextDirection;
 import 'package:magic_notifications/magic_notifications.dart';
 
 import '../test_helper.dart';
+
+/// The controller of a host's own screen.
+class _HostController extends MagicController {}
+
+/// A host's screen over the list controller, which magic never initialises
+/// because the screen is backed by [_HostController].
+class _HostListView extends MagicView<_HostController> {
+  const _HostListView();
+
+  @override
+  Widget build(BuildContext context) {
+    final NotificationsListController list =
+        NotificationsListController.instance;
+
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: ListenableBuilder(
+        listenable: list.pageNotifier,
+        builder: (BuildContext context, _) =>
+            Text(list.pageNotifier.value?.data.single.title ?? 'Nothing here'),
+      ),
+    );
+  }
+}
 
 void main() {
   setUpAll(() async {
@@ -89,6 +114,7 @@ void main() {
         fake.assertSent(
           (request) =>
               request.url == '/notifications' &&
+              request.queryParameters?['per_page'] == '30' &&
               request.queryParameters?['perPage'] == '30',
         );
       },
@@ -289,6 +315,109 @@ void main() {
       // "holding nothing yet".
       expect(controller.isSuccess, isFalse);
       expect(controller.isEmpty, isTrue);
+    });
+  });
+
+  group('NotificationsListController nothing initialised', () {
+    testWidgets('a screen backed by another controller is cleared at '
+        'sign-out', (WidgetTester tester) async {
+      Magic.put(_HostController());
+      addTearDown(Magic.delete<_HostController>);
+      fakePages(lastPage: 3);
+      await controller.loadPage(2);
+      await tester.pumpWidget(const _HostListView());
+      expect(find.text('Item on page 2'), findsOneWidget);
+      expect(controller.initialized, isFalse);
+
+      await Notify.logoutPush();
+      await tester.pump();
+
+      expect(find.text('Nothing here'), findsOneWidget);
+      expect(controller.currentPage, 1);
+    });
+
+    test('a read in flight across a switch cannot publish', () async {
+      final _GatedNetworkDriver network = _GatedNetworkDriver();
+      Magic.app.setInstance('network', network);
+      await Notify.initializePush('user_A');
+      final Future<void> reading = controller.loadPage(2);
+      await Future<void>.delayed(Duration.zero);
+
+      await Notify.initializePush('user_B');
+      network.answer(<Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'theirs',
+          'type': 'monitor_down',
+          'data': {'title': 'A private incident', 'body': 'Body'},
+          'read_at': null,
+          'created_at': DateTime.now().toIso8601String(),
+        },
+      ]);
+      await reading;
+
+      expect(controller.pageNotifier.value, isNull);
+      expect(controller.currentPage, 1);
+    });
+
+    for (final bool isAnswered in <bool>[true, false]) {
+      test('a read the next person started before the clear is made again, '
+          '${isAnswered ? 'answered' : 'in flight'}', () async {
+        Auth.fake();
+        addTearDown(Auth.unfake);
+        await Notify.initializePush('user_A');
+        fakePages(lastPage: 3);
+        await controller.loadPage(3);
+
+        // The auth change of a direct switch: the screen reads at once, and
+        // the clear follows the declaration.
+        Auth.stateNotifier.value++;
+        final Future<void> reading = controller.loadPage(1);
+        if (isAnswered) await reading;
+        await Notify.initializePush('user_B');
+        await reading;
+        await pumpEventQueue();
+
+        expect(
+          controller.pageNotifier.value?.data.single.title,
+          'Item on page 1',
+        );
+        expect(controller.isSuccess, isTrue);
+      });
+    }
+
+    test('a sign-out does not read again for the person leaving', () async {
+      Auth.fake();
+      addTearDown(Auth.unfake);
+      await Notify.initializePush('user_A');
+      fakePages(lastPage: 3);
+      await controller.loadPage(2);
+
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(controller.pageNotifier.value, isNull);
+    });
+
+    test('onInit does not subscribe a second time', () async {
+      await Notify.logoutPush();
+      controller.onInit();
+      int clears = 0;
+      controller.addListener(() => clears++);
+
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(clears, 1);
+    });
+
+    test('a disposed controller no longer hears a sign-out', () async {
+      Magic.delete<NotificationsListController>();
+
+      // A clear would write to the disposed notifier, which throws.
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(controller.isDisposed, isTrue);
     });
   });
 

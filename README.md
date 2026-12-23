@@ -91,7 +91,7 @@ Failure modes:
 |-----------|--------------|
 | A row whose `data` has no string `title` or `body` | The decode throws: `fetchNotifications` logs it and keeps the previous list; `fetchPaginatedNotifications` throws `NOTIFICATIONS_DECODE_FAILED`. |
 | `unread-count` answers `{"data": {"count": 5}}` | The client reads `count` from the top level and returns `0`. Answer `{"count": 5}`. `magic-starter-laravel` answers the wrapped shape; a backend written to the contract is not affected. |
-| The backend ignores `perPage` | The client sends `page` and `perPage`; a backend that reads `per_page` always uses its own default. `magic-starter-laravel` reads `per_page`; a backend written to the contract is not affected. |
+| The backend ignores the page size | The client sends `page` and `per_page`; a backend that reads another key always uses its own default. |
 | `markAsRead` or `markAllAsRead` and the request throws | The list is refetched to the server's state and nothing is rethrown. An HTTP error status does not throw in Magic's `Http`, so it is not rolled back. |
 | The signed-in person changes | The held list is cleared, so the next person never sees the previous person's rows. |
 
@@ -265,7 +265,7 @@ Rules for an agent writing code against this package. Each one is a mistake that
 | Put a push destination in OneSignal `setData`, not `setUrl` | Only `additionalData` reaches `onPushClicked`. |
 | Register a `magic_deeplink` handler to open a screen from a tap | Nothing routes a tapped push on its own. |
 | Release push state before `Auth.logout()` | The release needs the token. |
-| Answer `{"count": n}` from `unread-count` and read `perPage` on `GET /notifications` | The client reads `count` at the top level and sends `perPage`. |
+| Answer `{"count": n}` from `unread-count` and read `per_page` on `GET /notifications` | The client reads `count` at the top level and sends `per_page`. |
 | Add every key in [Translation Keys](https://anilcancakir.com/magic/docs/notifications/basics/preferences#translation-keys) to every locale | A missing key renders as itself. |
 | Call `Notify.forgetDrivers()` in a test's `setUp` | The manager is a process-wide singleton. |
 

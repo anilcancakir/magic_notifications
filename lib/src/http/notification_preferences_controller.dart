@@ -52,17 +52,17 @@ class NotificationPreferencesController extends MagicController
   /// this subscription, B signs in on a shared device and the preferences
   /// screen paints A's per-type channel matrix out of [matrixNotifier] until a
   /// fresh read lands, and a read that fails leaves it there.
-  late final StreamSubscription<void> _sessionCleared = Notify
-      .manager
-      .onSessionCleared
-      .listen((_) => _clearSession());
+  ///
+  /// Made in the constructor and not in `onInit`, which magic calls only for
+  /// the controller that backs a view: a host drawing its own screen over
+  /// [instance] never gets it.
+  late final StreamSubscription<void> _sessionCleared;
 
-  @override
-  void onInit() {
-    // Touched so the late field initialises: the subscription has to exist from
-    // the moment the controller does.
-    _sessionCleared;
-    super.onInit();
+  /// Creates a controller that follows the end of a session from now on.
+  NotificationPreferencesController() {
+    _sessionCleared = Notify.manager.onSessionCleared.listen(
+      (_) => _clearSession(),
+    );
   }
 
   /// Forget the matrix held for the session that just ended.

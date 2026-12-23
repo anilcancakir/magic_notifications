@@ -586,7 +586,13 @@ class NotificationManager {
     try {
       response = await Http.get(
         '/notifications',
-        query: {'page': page.toString(), 'perPage': perPage.toString()},
+        query: {
+          'page': page.toString(),
+          'per_page': perPage.toString(),
+          // The name this package documented first, which a backend written to
+          // that page reads.
+          'perPage': perPage.toString(),
+        },
       );
     } catch (e) {
       _failedPageRead(page, '$e', code: 'NOTIFICATIONS_FETCH_FAILED');
