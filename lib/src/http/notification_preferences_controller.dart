@@ -112,9 +112,11 @@ class NotificationPreferencesController extends MagicController
 
   /// Fetch the notification preference matrix from the API.
   Future<void> fetchPreferences() async {
+    // In front of the guard: a read the next person asks for while an older
+    // one is in the air is owed to them once the clear drops that one.
+    _reader = ReadOwner.now();
     if (_isFetching) return;
     _isFetching = true;
-    _reader = ReadOwner.now();
     final int session = _session;
     setLoading();
 

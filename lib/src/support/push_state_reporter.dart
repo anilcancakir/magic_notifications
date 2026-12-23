@@ -109,6 +109,10 @@ class PushStateReporter {
   int _reportsBegun = 0;
   final Map<Object, String?> _reportsInFlight = <Object, String?>{};
 
+  /// How many releases were asked for, so a report still being prepared can
+  /// tell that one was.
+  int _releasesAsked = 0;
+
   /// The person of the last report begun, and how often that changed, so a
   /// report can tell that another person's overlapped it.
   String? _lastReporter;
@@ -276,6 +280,7 @@ class PushStateReporter {
     final Future<void>? inFlight = _releaseInFlight;
     if (inFlight != null && _lastReleaseSession == _session) return inFlight;
 
+    _releasesAsked++;
     _lastReleaseSession = _session;
     final Future<void> attempt = _release();
     _releaseInFlight = attempt;
@@ -419,6 +424,7 @@ class PushStateReporter {
     );
 
     final int resets = _resets;
+    final int releasesAsked = _releasesAsked;
     final int reportsBegun = ++_reportsBegun;
     final Object report = Object();
     _reportsInFlight[report] = person;
@@ -437,6 +443,9 @@ class PushStateReporter {
       // Sent now, it would go out under the token of the next session, which
       // reports for itself.
       if (session != _session) return;
+      // And after a release asked for meanwhile, it would bring back the
+      // registration that takes away.
+      if (releasesAsked != _releasesAsked) return;
       if (state == _lastReportedState && token == _lastReportedToken) return;
 
       // Before the answer: a report the server took and whose answer was lost

@@ -174,6 +174,9 @@ class _LateReleases extends FakeNetworkDriver {
   /// The external id the server would send to on this device.
   String? registered;
 
+  /// What was sent, in order.
+  final List<String> sent = <String>[];
+
   /// What the server took, in order.
   final List<String> taken = <String>[];
 
@@ -197,6 +200,7 @@ class _LateReleases extends FakeNetworkDriver {
     dynamic data,
     Map<String, String>? headers,
   }) async {
+    sent.add(url.endsWith('/release') ? 'release' : 'report');
     if (url.endsWith('/release')) {
       final Completer<void> release = Completer<void>();
       held.add(release);
@@ -1239,6 +1243,37 @@ void main() {
         expect(network.taken, <String>['report', 'report', 'report']);
       });
     }
+
+    // One begun after the release was asked for is sent, and leaves the
+    // registration open: see the overlap tests above.
+    test('a report begun before a release is asked for and not sent yet is '
+        'dropped', () async {
+      int dropped = 0;
+      // The driver's stream delivers its change in the first turn.
+      for (int offset = 1; offset < 16; offset++) {
+        Notify.forgetDrivers();
+        final _LateReleases network = _LateReleases();
+        Magic.app.setInstance('network', network);
+        final _ReportingPushDriver driver = useDriver();
+        await declareIdentity();
+
+        driver.changePermission(PushPermissionState.denied);
+        for (int turn = 0; turn < offset; turn++) {
+          await Future<void>.value();
+        }
+        final int sentBefore = network.sent.length;
+        final Future<void> release = Notify.pushState.release();
+        await pumpEventQueue();
+        network.held.single.complete();
+        await release;
+
+        expect(network.sent.skip(sentBefore), <String>[
+          'release',
+        ], reason: 'after $offset turns');
+        if (sentBefore == 1) dropped++;
+      }
+      expect(dropped, greaterThan(1));
+    });
 
     test('a late report repairs nothing in a sign-out', () async {
       final _LateReleases network = _LateReleases()..holdReports = true;
