@@ -41,13 +41,13 @@ final PushDriver? driver = Notify.manager.pushDriverOrNull; // null when push is
 | `requestPermission()` | Raises the OS permission dialog; `true` when granted |
 | `canRaisePermissionRequest()` | `true` only while the OS has never asked (`permissionState()` is `notDetermined`) |
 | `canOpenPlatformSettings` / `openPlatformSettings()` | Whether the driver can open the app's own notification settings, and doing so. The base class answers `false` and throws `UnsupportedPlatformException`. |
-| `optIn()` / `optOut()` | Re-subscribe or unsubscribe without clearing the external id |
+| `optIn()` / `optOut()` | Re-subscribe or unsubscribe without clearing the external id. OneSignal's `optIn()` also requests the permission when it is not fully granted. The manager calls the pair itself around [a sign-out the server did not hear about](./shipping-push.md#telling-your-backend-whether-the-device-can-be-paged). |
 | `setTags(tags)` / `removeTag(key)` / `removeTags(keys)` | Segmentation tags; `removeTags` defaults to a loop over `removeTag` |
 | `addEmail(email)` / `removeEmail(email)` | Email subscription on the user. The base class logs that it has no email transport and sends nothing. |
 | `onNotificationReceived` | Broadcast stream; a push arrived while the app was in the foreground |
 | `onNotificationClicked` | Broadcast stream; the person tapped a notification |
 | `onPermissionChanged` | Broadcast stream; the OS permission state moved |
-| `onIdentityChanged` | Broadcast stream of `PushIdentityChange`; the SDK reports that the user or subscription changed underneath the app. The only trustworthy confirmation that a `login` or `logout` landed. |
+| `onIdentityChanged` | Broadcast stream of `PushIdentityChange`; the SDK reports that the user or subscription changed underneath the app. The only trustworthy confirmation that a `login` or `logout` landed. A driver also announces the first state its SDK read here, as both OneSignal drivers do. |
 | `subjectGuard` / `mayDisplay(data)` | Set by the manager. A push that arrives while the app is in the foreground and whose `subject` names somebody other than the signed-in identity is neither drawn nor republished: the drivers apply the guard in their foreground-display listener. In the background or with the app closed that listener does not run and the OS draws the notification with no client code involved, so the guard cannot stop it; only the server can, by no longer addressing a subscription that belongs to a previous person. |
 | `reachability()` | Whether push can reach this device right now (below). Implemented once in the base class. |
 

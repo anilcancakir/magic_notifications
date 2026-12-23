@@ -258,6 +258,11 @@ abstract class PushDriver {
   /// Fires whenever the SDK itself says the user or the push subscription
   /// changed underneath the app, which is the only trustworthy confirmation
   /// that a [login] or [logout] actually landed.
+  ///
+  /// A driver also announces the first state its SDK read here, once. That can
+  /// be after [initialize] returned: until then [isOptedIn] and
+  /// [permissionState] are not answers yet, and nothing else says when they
+  /// are.
   Stream<PushIdentityChange> get onIdentityChanged;
 
   /// Whether push can actually reach this device right now.

@@ -165,6 +165,15 @@ class OneSignalWebDriver extends PushDriver {
 
     // Setup event listeners via JS interop
     _setupEventListeners();
+
+    // The state init read, which no change event reports.
+    if (_identityController.isClosed) return;
+    _identityController.add(
+      PushIdentityChange(
+        subscriptionId: OneSignalJsInterop.getSubscriptionId(),
+        optedIn: isOptedIn,
+      ),
+    );
   }
 
   /// Sets up event listeners for OneSignal SDK events.

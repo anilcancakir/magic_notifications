@@ -110,11 +110,28 @@ void watchPushState() {
 // On sign-out, BEFORE Auth.logout(): a release after it is a guaranteed 401.
 Future<void> signOut() async {
   if (Notify.pushState.isConfigured) await Notify.pushState.release();
+  await Notify.logoutPush();
   await Auth.logout();
 }
 ```
 
-`watch()` reports after every identity reconcile for the signed-in person (`<external_id_prefix><Auth.id()>`, `user_` by default), whenever the driver's permission or subscription moves, and once as `unavailable` for a build with no push driver at all. A memo stops repeats and is forgotten on every `AuthLogout`. Skip the release and the server keeps vouching for a handset the person has left, under their name, until its own freshness horizon expires.
+`watch()` reports after every identity reconcile for the signed-in person (`<external_id_prefix><Auth.id()>`, `user_` by default), whenever the driver's permission or subscription moves while `pushIntent` is the signed-in person's external id, and once as `unavailable` for a build with no push driver at all. A memo stops repeats. It is forgotten on every `AuthLogout`, and it does not hold for another access token: after a token change the next of those events reports again, even with the same state. Skip the release and the server keeps vouching for a handset the person has left, under their name, until its own freshness horizon expires.
+
+A release needs the network. When none was accepted for the session that ends, the server still sends to the subscription id, so `Notify.logoutPush()` also opts the device out of push:
+
+| Situation | What happens |
+| :--- | :--- |
+| The release was accepted, or the endpoints are not configured | No opt-out. An accepted release that a report overlapped does not count, because the server may have taken the report last. |
+| The release failed, was refused or was never made | The driver's `optOut()` runs behind the sign-out. One that throws, or that a kill cut short, is made again when the app next reconciles signed out. |
+| The vault cannot store why the device is opted out, or the app binds none | No opt-out, because no later launch could reverse it. It is tried again at the next reconcile. |
+| Anybody signs in on the device afterwards, in this launch or a later one | The driver's `optIn()` runs once the device carries them. |
+| The permission is not `authorized` at that sign-in | No `optIn()` yet, because OneSignal's raises a permission dialog there. It runs once the permission is granted, through `Notify.requestPushPermission()` or in the system settings (at the next reconcile, when the SDK reports no change). |
+| The device holds a provisional permission (iOS) | It is opted out like any other, and gets no push again until the permission is granted in full. |
+| The person had opted out themselves | Nothing is changed, at the sign-out or at the next sign-in. |
+
+The SDK tells OneSignal about the opt-out when it has a connection, so a push sent before that can still arrive.
+
+Two edges remain. With the permission granted and every alert style switched off in the iOS settings, OneSignal's `optIn()` can still show its open-settings dialog. And a person who switches push off while an opt-in is waiting for the permission changes nothing the SDK reports, so the opt-in still runs once the permission is granted.
 
 `isConfigured` is `true` only when both `notifications.push_state.report_path` and `release_path` are set. With only one of them, `watch()` logs an error and stays off. Nothing starts `watch()` for you, the provider included: an app that sets both paths and never calls it reports nothing.
 
@@ -137,6 +154,8 @@ Future<void> signOut() async {
 | Building a release with the development `.env` | Select the file with `Magic.init(envFileName: ...)` and check the built artifact. |
 | Calling `Notify.pushState.release()` after `Auth.logout()` | The token is gone and the request is a guaranteed 401. Release first. |
 | Setting only one of `report_path` and `release_path` | `watch()` logs an error and stays off. Set both or neither. |
+| Signing out with `Auth.logout()` alone | Only `Notify.logoutPush()` detaches the device, and opts it out when the release failed. Call it on every sign-out. |
+| Declaring `member_42` with `external_id_prefix` left at `user_` | Nothing is reported, and one error in the log names both prefixes. Set the key to the prefix you pass to `Notify.initializePush`. |
 
 <a name="related-documentation"></a>
 ## Related Documentation

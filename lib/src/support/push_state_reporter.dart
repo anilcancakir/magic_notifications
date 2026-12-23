@@ -77,6 +77,28 @@ class PushStateReporter {
   /// and the server would have no row for the person now holding the phone.
   String? _lastReportedState;
 
+  /// The hash of the access token [_lastReportedState] was reported with, so
+  /// the token itself is not held here past its session.
+  ///
+  /// A server that ties a registration to the token loses it when the token is
+  /// replaced, so the memo only holds while the token does. Compared when a
+  /// report is due rather than watched: nothing announces a refreshed token.
+  int? _lastReportedToken;
+
+  /// Whether the server is known to hold no registration of this device.
+  ///
+  /// Survives [forget], because an app may drop the session before it detaches
+  /// the device, and the answer has to outlive the token.
+  bool _isReleased = false;
+
+  /// How many reports were begun, and the ones that are not over.
+  ///
+  /// The server can take a report after a release it was sent before, which
+  /// brings the registration back. A release settles the matter only with none
+  /// in the air from its start to its answer.
+  int _reportsBegun = 0;
+  final Set<Object> _reportsInFlight = <Object>{};
+
   /// The subscription id the last ACCEPTED report was written under.
   ///
   /// Held beside the memo rather than parsed out of it because it answers a
@@ -87,8 +109,11 @@ class PushStateReporter {
   String? _reportedSubscriptionId;
 
   /// The subscription id this session already released, so a second
-  /// [release] before anything new was reported posts nothing.
+  /// [release] before anything new was sent posts nothing.
   String? _releasedSubscriptionId;
+
+  /// Whether [_logForeignPrefix] has said its line in this process.
+  bool _hasLoggedForeignPrefix = false;
 
   /// The release currently in the air, joined by a caller arriving mid-flight.
   Future<void>? _releaseInFlight;
@@ -119,6 +144,16 @@ class PushStateReporter {
   /// so an app without the backend half pays nothing on the way out.
   bool get isConfigured => _reportPath != null && _releasePath != null;
 
+  /// Whether the server may still send to this device on the strength of a
+  /// report nothing has withdrawn.
+  ///
+  /// True until a [release] is accepted with no report overlapping it, or finds
+  /// a device the SDK says has no subscription. A launch that has not reported
+  /// yet is included, since an earlier one may have. Always false for an app
+  /// that does not name both endpoints.
+  bool get mayBeRegistered =>
+      isConfigured && (!_isReleased || _reportsInFlight.isNotEmpty);
+
   /// Starts keeping the backend's picture of this device current.
   ///
   /// Follows three signals, and each covers a case the others cannot:
@@ -133,7 +168,10 @@ class PushStateReporter {
   ///    the session.
   /// 2. The attached driver's permission and identity streams, attached from
   ///    `NotificationManager.onPushDriverAttached` because the driver is
-  ///    normally resolved after the auth provider restored a session.
+  ///    normally resolved after the auth provider restored a session. A change
+  ///    reports only while `pushIntent` is the signed-in person's external id:
+  ///    a guest declared as nobody, and an app that never calls
+  ///    `Notify.initializePush`, report none.
   /// 3. `Auth.stateNotifier`, for a build with no driver at all. No pass is
   ///    emitted for a driver-less reconcile, so without this such a device
   ///    would report nothing for the whole session. It posts `unavailable`
@@ -193,10 +231,12 @@ class PushStateReporter {
   ///
   /// Safe to call twice: a caller arriving mid-flight joins the release in
   /// the air, and a subscription this session already released is not posted
-  /// again until a new report is accepted for it.
+  /// again until a new report is sent for it.
   ///
   /// A refused or failed release is logged and the sign-out proceeds; the
   /// memo is left as it was, because the server still holds the old row.
+  /// [mayBeRegistered] then stays true, which is what makes
+  /// `Notify.logoutPush()` opt the device out.
   Future<void> release() {
     final Future<void>? inFlight = _releaseInFlight;
     if (inFlight != null) return inFlight;
@@ -215,6 +255,7 @@ class PushStateReporter {
   /// subscription id stays: it names this device's own row.
   void forget() {
     _lastReportedState = null;
+    _lastReportedToken = null;
     _releasedSubscriptionId = null;
   }
 
@@ -231,6 +272,10 @@ class PushStateReporter {
 
     _watchedDriver = null;
     _lastReportedState = null;
+    _lastReportedToken = null;
+    _isReleased = false;
+    _reportsInFlight.clear();
+    _hasLoggedForeignPrefix = false;
     _reportedSubscriptionId = null;
     _releasedSubscriptionId = null;
     _releaseInFlight = null;
@@ -256,12 +301,46 @@ class PushStateReporter {
     final String userId = '${Auth.id() ?? ''}';
     if (userId.isEmpty) return null;
 
+    return '$_externalIdPrefix$userId';
+  }
+
+  /// The configured prefix, or the documented one for an absent or blank
+  /// value.
+  String get _externalIdPrefix {
     final String? configured = Config.get<String>(externalIdPrefixKey)?.trim();
-    final String prefix = configured == null || configured.isEmpty
+
+    return configured == null || configured.isEmpty
         ? _defaultExternalIdPrefix
         : configured;
+  }
 
-    return '$prefix$userId';
+  /// Logs, once, an app that declares the signed-in person under another
+  /// prefix than the configured one, for which nothing is ever reported.
+  ///
+  /// [declared] can also be somebody else for a moment, on an account switch,
+  /// and one id can end in another (`user_11` for user 1). That one carries the
+  /// configured prefix followed by more of an id, and is left alone.
+  void _logForeignPrefix(String declared) {
+    if (_hasLoggedForeignPrefix) return;
+
+    final String userId = '${Auth.id()}';
+    if (!declared.endsWith(userId)) return;
+
+    final String prefix = declared.substring(
+      0,
+      declared.length - userId.length,
+    );
+    if (prefix.startsWith(_externalIdPrefix) &&
+        RegExp(r'[0-9A-Za-z]$').hasMatch(prefix)) {
+      return;
+    }
+
+    _hasLoggedForeignPrefix = true;
+    NotificationLog.error(
+      'Push state is not reported: $externalIdPrefixKey is '
+      '"$_externalIdPrefix", and the app declares this device with the prefix '
+      '"$prefix". Set the key to the prefix passed to Notify.initializePush.',
+    );
   }
 
   /// Posts the device's state when it differs from what the server accepted.
@@ -278,6 +357,10 @@ class PushStateReporter {
     // guaranteed 401.
     if (!Auth.check()) return;
 
+    _reportsBegun++;
+    final Object report = Object();
+    _reportsInFlight.add(report);
+
     try {
       final PushDeliverySnapshot snapshot = await _manager
           .pushDeliverySnapshot();
@@ -286,7 +369,13 @@ class PushStateReporter {
           '|${snapshot.externalId ?? ''}'
           '|${snapshot.subscriptionId ?? ''}';
 
-      if (state == _lastReportedState) return;
+      final int? token = await _tokenHash();
+      if (state == _lastReportedState && token == _lastReportedToken) return;
+
+      // Before the answer: a report the server took and whose answer was lost
+      // registers the device all the same.
+      _isReleased = false;
+      _releasedSubscriptionId = null;
 
       final MagicResponse response = await Http.post(
         path,
@@ -302,12 +391,27 @@ class PushStateReporter {
       }
 
       _lastReportedState = state;
+      _lastReportedToken = token;
       _reportedSubscriptionId = snapshot.subscriptionId;
-      _releasedSubscriptionId = null;
     } catch (error) {
       // Logged and left: the memo is untouched, so the next lifecycle event
       // reports again rather than this device going quiet.
       NotificationLog.error('Push delivery report failed: $error');
+    } finally {
+      _reportsInFlight.remove(report);
+    }
+  }
+
+  /// The hash of the access token in use, or of the last one reported with
+  /// when it cannot be read: a vault that is locked says nothing about the
+  /// token having changed, and must not hold up a report.
+  Future<int?> _tokenHash() async {
+    try {
+      return (await Auth.getToken())?.hashCode;
+    } catch (error) {
+      NotificationLog.error('Push state could not read the token: $error');
+
+      return _lastReportedToken;
     }
   }
 
@@ -318,6 +422,9 @@ class PushStateReporter {
     if (path == null) return;
     if (!Auth.check()) return;
 
+    final int reportsBegun = _reportsBegun;
+    final bool isAlone = _reportsInFlight.isEmpty;
+
     try {
       // 2. Which device this is. The manager's read answers `unavailable` with
       //    no ids for a driver that throws rather than failing the sign-out.
@@ -325,7 +432,19 @@ class PushStateReporter {
           .pushDeliverySnapshot();
       final String? subscriptionId =
           snapshot.subscriptionId ?? _reportedSubscriptionId;
-      if (subscriptionId == null) return;
+      if (subscriptionId == null) {
+        // No subscription is nothing to send to; no answer, or one from before
+        // the SDK read its state, is not the same. Nor is one with a report
+        // in the air, which can name the id the device had until now.
+        if (isAlone &&
+            reportsBegun == _reportsBegun &&
+            _manager.isPushStateKnown &&
+            snapshot.reachability != PushReachability.unavailable) {
+          _isReleased = true;
+        }
+
+        return;
+      }
       if (subscriptionId == _releasedSubscriptionId) return;
 
       final MagicResponse response = await Http.post(
@@ -344,8 +463,14 @@ class PushStateReporter {
       // 3. The server holds no row for this device any more, so neither half
       //    of the memo may claim it does: the next person reports from scratch.
       _lastReportedState = null;
+      _lastReportedToken = null;
       _reportedSubscriptionId = null;
-      _releasedSubscriptionId = subscriptionId;
+
+      // 4. Unless a report overlapped this, and may have come in after it.
+      if (isAlone && reportsBegun == _reportsBegun) {
+        _releasedSubscriptionId = subscriptionId;
+        _isReleased = true;
+      }
     } catch (error) {
       NotificationLog.error('Push device release failed: $error');
     }
@@ -356,7 +481,14 @@ class PushStateReporter {
     if (!Auth.check()) return;
 
     final String? expected = _currentExternalId();
-    if (expected == null || pass.intent != expected) return;
+    if (expected == null) return;
+
+    final String? declared = pass.intent;
+    if (declared != expected) {
+      if (declared != null) _logForeignPrefix(declared);
+
+      return;
+    }
 
     unawaited(_report());
   }
@@ -365,6 +497,21 @@ class PushStateReporter {
   void _reportWhenDriverless() {
     if (!Auth.check()) return;
     if (_manager.pushDriverOrNull != null) return;
+
+    unawaited(_report());
+  }
+
+  /// Reports a change the driver announced, while the device is the signed-in
+  /// person's.
+  ///
+  /// Detaching the device at sign-out is such a change, and it is announced
+  /// while the session still stands: a report then would register the device
+  /// that was just released.
+  void _reportDriverChange() {
+    if (!Auth.check()) return;
+
+    final String? expected = _currentExternalId();
+    if (expected == null || _manager.pushIntent != expected) return;
 
     unawaited(_report());
   }
@@ -388,12 +535,12 @@ class PushStateReporter {
     _watchedDriver = driver;
 
     _identityChanges = driver.onIdentityChanged.listen(
-      (PushIdentityChange _) => unawaited(_report()),
+      (PushIdentityChange _) => _reportDriverChange(),
       onError: (Object error) =>
           NotificationLog.error('Push identity stream failed: $error'),
     );
     _permissionChanges = driver.onPermissionChanged.listen(
-      (PushPermissionState _) => unawaited(_report()),
+      (PushPermissionState _) => _reportDriverChange(),
       onError: (Object error) =>
           NotificationLog.error('Push permission stream failed: $error'),
     );

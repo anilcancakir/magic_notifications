@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:magic/magic.dart';
 import 'package:magic_notifications/magic_notifications.dart';
@@ -44,6 +45,10 @@ class _ReportingPushDriver extends PushDriver {
     subscriptionId = next;
     _identityChanges.add(PushIdentityChange(subscriptionId: next));
   }
+
+  /// Announces the first state the SDK read.
+  void announceState() =>
+      _identityChanges.add(const PushIdentityChange(optedIn: true));
 
   /// Closes both controllers, so a stream does not outlive its test.
   Future<void> dispose() async {
@@ -125,6 +130,66 @@ class _User extends Model with Authenticatable {
 
   @override
   List<String> get fillable => <String>['id'];
+}
+
+/// A network that holds every report until the test answers it.
+class _HeldReports extends FakeNetworkDriver {
+  final List<Completer<void>> held = <Completer<void>>[];
+
+  /// Whether a held report loses its answer.
+  bool failReports = false;
+
+  void answer() {
+    for (final Completer<void> report in held) {
+      report.complete();
+    }
+    held.clear();
+  }
+
+  @override
+  Future<MagicResponse> post(
+    String url, {
+    dynamic data,
+    Map<String, String>? headers,
+  }) async {
+    if (url.endsWith('/push-state')) {
+      final Completer<void> report = Completer<void>();
+      held.add(report);
+      await report.future;
+      if (failReports) return Http.response(null, 0);
+    }
+
+    return super.post(url, data: data, headers: headers);
+  }
+}
+
+/// A guard whose token store does not answer.
+class _LockedAuth extends FakeAuthManager {
+  _LockedAuth(Authenticatable user) : super(user: user);
+
+  @override
+  Guard guard([String? name]) => _LockedGuard(super.guard(name));
+}
+
+class _LockedGuard implements Guard {
+  _LockedGuard(this._inner);
+
+  final Guard _inner;
+
+  @override
+  Future<String?> getToken() async => throw MagicVaultException('locked');
+
+  @override
+  bool check() => _inner.check();
+
+  @override
+  dynamic id() => _inner.id();
+
+  @override
+  ValueNotifier<int> get stateNotifier => _inner.stateNotifier;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -299,6 +364,51 @@ void main() {
     );
   });
 
+  group('a prefix that is not the declared one', () {
+    /// The lines naming the prefix key.
+    Iterable<FakeLogEntry> complaints(FakeLogManager log) => log.entries.where(
+      (FakeLogEntry entry) => entry.message.contains('external_id_prefix'),
+    );
+
+    for (final (String configured, String declared) in <(String, String)>[
+      ('member_', 'user_u1'),
+      ('user', 'user_u1'),
+      ('user_', 'u1'),
+    ]) {
+      test('"$configured" for "$declared" is logged once', () async {
+        Config.set('notifications.push_state.external_id_prefix', configured);
+        final FakeLogManager log = Log.fake();
+        addTearDown(Log.unfake);
+        Http.fake();
+        useDriver();
+        signIn('u1');
+        Notify.pushState.watch();
+
+        await redeclare(declared);
+        await redeclare(declared);
+
+        expect(complaints(log), hasLength(1));
+      });
+    }
+
+    test('is not read into the matching one or another person', () async {
+      final FakeLogManager log = Log.fake();
+      addTearDown(Log.unfake);
+      Http.fake();
+      useDriver();
+      signIn('1');
+      Notify.pushState.watch();
+
+      await redeclare('user_1');
+      await redeclare('user_11');
+      await redeclare('user_2');
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(complaints(log), isEmpty);
+    });
+  });
+
   group('the report follows a reconcile pass for the signed-in person', () {
     test(
       'a pass reconciled towards user_<current id> posts one report',
@@ -458,6 +568,59 @@ void main() {
       expect(reports(network).last['external_id'], 'user_u2');
     });
 
+    test('a changed access token reports the same state again, once', () async {
+      // A server that ties the registration to the token lost it with the old
+      // one, on the same session and with no `AuthLogout` in between.
+      final FakeNetworkDriver network = Http.fake();
+      useDriver();
+      final _User user = makeUser('u1');
+      Auth.fake();
+      Notify.pushState.watch();
+      await Auth.login(<String, dynamic>{'token': 'token-1'}, user);
+      await redeclare('user_u1');
+      expect(reports(network), hasLength(1));
+
+      await Auth.login(<String, dynamic>{'token': 'token-2'}, user);
+      await redeclare('user_u1');
+      await redeclare('user_u1');
+
+      expect(reports(network), hasLength(2));
+      expect(
+        reports(network).last['subscription_id'],
+        reports(network).first['subscription_id'],
+      );
+    });
+
+    test('a token that cannot be read does not hold up a report', () async {
+      final FakeNetworkDriver network = Http.fake();
+      useDriver();
+      Magic.app.setInstance('auth', _LockedAuth(makeUser('u1')));
+      Notify.pushState.watch();
+
+      await redeclare('user_u1');
+      await redeclare('user_u1');
+
+      expect(reports(network), hasLength(1));
+    });
+
+    test('a device detached at sign-out does not report itself', () async {
+      // The SDK announces the logout while the session still stands, and a
+      // report there would register the device that was just released.
+      final FakeNetworkDriver network = Http.fake();
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+
+      await Notify.pushState.release();
+      await Notify.logoutPush();
+      driver
+        ..changeSubscription('sub-next')
+        ..changePermission(PushPermissionState.denied);
+      await pumpEventQueue();
+
+      expect(Auth.check(), isTrue);
+      expect(reports(network), hasLength(1));
+    });
+
     test('forget() lets an identical state be reported again', () async {
       final FakeNetworkDriver network = Http.fake();
       useDriver();
@@ -539,9 +702,7 @@ void main() {
     test('a driver attached after the watch is armed reports a revoked '
         'permission', () async {
       final FakeNetworkDriver network = Http.fake();
-      signIn('u1');
-      Notify.pushState.watch();
-      await pumpEventQueue();
+      await declareIdentity();
 
       final _ReportingPushDriver driver = useDriver();
       await pumpEventQueue();
@@ -578,7 +739,7 @@ void main() {
         final FakeNetworkDriver network = Http.fake();
         signIn('u1');
         final _ReportingPushDriver driver = useDriver();
-        await pumpEventQueue();
+        await redeclare('user_u1');
 
         Notify.pushState.watch();
         driver.changePermission(PushPermissionState.denied);
@@ -746,6 +907,91 @@ void main() {
         expect(reports(network), hasLength(1));
       },
     );
+
+    test('only an accepted release takes the registration back', () async {
+      Http.fake();
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      Http.fake(<String, MagicResponse>{releasePath: Http.response(null, 0)});
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      Http.fake();
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+
+      // The answer never came, so the server may have taken the report.
+      Http.fake(<String, MagicResponse>{reportPath: Http.response(null, 0)});
+      driver.changePermission(PushPermissionState.denied);
+      await pumpEventQueue();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      final FakeNetworkDriver network = Http.fake();
+      await Notify.pushState.release();
+      expect(releases(network), hasLength(1));
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+    });
+
+    test('a device with no subscription has no registration left', () async {
+      Http.fake();
+      final _ReportingPushDriver driver = useDriver()..subscriptionId = null;
+      await declareIdentity();
+
+      // Until the SDK has said what it holds, an empty id is not an answer.
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      driver.announceState();
+      await pumpEventQueue();
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+    });
+
+    test('a report that overlaps a release leaves it open', () async {
+      final _HeldReports network = _HeldReports();
+      Magic.app.setInstance('network', network);
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+      expect(network.held, hasLength(1));
+
+      // Sent before the release: the server may take it after.
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+      network.answer();
+      await pumpEventQueue();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      // Nothing in the air: this one settles it.
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+
+      // Begun after it: open again before the answer.
+      driver.changePermission(PushPermissionState.denied);
+      await Future<void>.delayed(Duration.zero);
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+      network.answer();
+    });
+
+    test('a report that overlaps a release of no subscription does '
+        'too', () async {
+      final _HeldReports network = _HeldReports();
+      Magic.app.setInstance('network', network);
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+      driver.announceState();
+      await pumpEventQueue();
+      driver.subscriptionId = null;
+
+      // The report in the air names the id the device had a moment ago.
+      await Notify.pushState.release();
+      network.failReports = true;
+      network.answer();
+      await pumpEventQueue();
+
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+    });
 
     test('a refused release can be tried again', () async {
       final FakeNetworkDriver network = Http.fake(<String, MagicResponse>{

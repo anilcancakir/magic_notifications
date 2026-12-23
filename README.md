@@ -192,6 +192,7 @@ Failure modes:
 | A driver name nothing was registered under | Logged at error level, push stays off. |
 | `requestPushPermission` on a denied device | No OS dialog. On iOS and Android OneSignal shows its own English dialog offering the app's settings (`notifications.push.fallback_to_settings`, on by default); on web, or with that key `false`, nothing is shown. Read `reachability()` first and, when it is `blocked`, call `Notify.openPushSettings()` on a phone or point at the browser setting on web. |
 | `Notify.pushState.release()` after `Auth.logout()` | The token is gone and the request is a 401. Release first. |
+| A sign-out whose release did not reach the server | `Notify.logoutPush()` opts the device out of push, and the next sign-in opts it in again once the permission is granted in full, unless the person had switched push off themselves. |
 | Web push on iOS Safari in a plain tab | Reaches nobody until the site is added to the Home Screen. |
 
 ## Realtime and polling

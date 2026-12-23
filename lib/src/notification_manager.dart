@@ -18,6 +18,7 @@ import 'models/push_user_attributes.dart';
 import 'notification_poller.dart';
 import 'support/notification_log.dart';
 import 'support/push_state_reporter.dart';
+import 'support/sign_out_opt_out.dart';
 
 /// Core notification manager.
 ///
@@ -88,6 +89,9 @@ class NotificationManager {
   /// Whether the device is known to carry [_pushIntent].
   bool _pushIdentityConverged = false;
 
+  /// Backs [isPushStateKnown].
+  bool _isPushStateKnown = false;
+
   /// Whether the automatic permission request has already had its one turn in
   /// this process.
   ///
@@ -152,6 +156,7 @@ class NotificationManager {
   StreamSubscription<PushNotificationEvent>? _pushReceivedSubscription;
   StreamSubscription<PushNotificationEvent>? _pushClickedSubscription;
   StreamSubscription<PushIdentityChange>? _pushIdentitySubscription;
+  StreamSubscription<PushPermissionState>? _pushPermissionSubscription;
 
   /// Push events that passed the subject guard, republished for the app.
   final StreamController<PushNotificationEvent> _pushReceivedController =
@@ -223,6 +228,12 @@ class NotificationManager {
   /// releases it on sign-out. Off until the app configures its endpoints; see
   /// [PushStateReporter].
   late final PushStateReporter pushState = PushStateReporter(this);
+
+  /// Opts this device out after a sign-out the server did not hear about, and
+  /// in again at the next sign-in. Replaced rather than reset by
+  /// [forgetDrivers], so a driver call still in the air finishes on the old
+  /// one.
+  late SignOutOptOut _signOutOptOut = SignOutOptOut(this);
 
   /// Notification poller for periodic fetching
   NotificationPoller? _poller;
@@ -389,6 +400,7 @@ class NotificationManager {
   /// test.
   void forgetDrivers() {
     pushState.reset();
+    _signOutOptOut = SignOutOptOut(this);
     _channels.clear();
     _pushFactories.clear();
     _pushDriver = null;
@@ -812,6 +824,14 @@ class NotificationManager {
     _pushIdentitySubscription = driver.onIdentityChanged.listen(
       _onPushIdentityChanged,
     );
+    _pushPermissionSubscription = driver.onPermissionChanged.listen(
+      // Whatever it changed to: a provisional permission granted in full is
+      // what an opt-in may be waiting for, and [SignOutOptOut] asks the
+      // platform itself.
+      (PushPermissionState _) => unawaited(_signOutOptOut.settle()),
+      onError: (Object error) =>
+          NotificationLog.error('Push permission stream failed: $error'),
+    );
 
     // Announced LAST, so a listener that reads the manager back sees a fully
     // attached driver rather than one halfway through being wired.
@@ -822,6 +842,7 @@ class NotificationManager {
 
   /// Stops listening to the attached driver.
   void _detachPushDriver() {
+    _isPushStateKnown = false;
     _attachedPushDriver?.subjectGuard = null;
     _attachedPushDriver = null;
 
@@ -831,6 +852,8 @@ class NotificationManager {
     _pushClickedSubscription = null;
     _pushIdentitySubscription?.cancel();
     _pushIdentitySubscription = null;
+    _pushPermissionSubscription?.cancel();
+    _pushPermissionSubscription = null;
   }
 
   /// Push notifications that arrived in the foreground and are addressed to the
@@ -927,6 +950,13 @@ class NotificationManager {
   /// it is a state the app is expected to spend real time in: the network is
   /// the thing that fails here. [onPushReceived] is what makes that state safe.
   bool get isPushIdentityConverged => _pushIdentityConverged;
+
+  /// Whether the attached driver has announced what its SDK holds.
+  ///
+  /// Until it has, an empty subscription id can be a cache nothing was read
+  /// into yet, which a mobile cold start passes through after `initialize`
+  /// returned, and is no evidence that the device has none.
+  bool get isPushStateKnown => _isPushStateKnown;
 
   /// The failure of the last identity operation, or `null` when the last one
   /// succeeded.
@@ -1096,6 +1126,11 @@ class NotificationManager {
   }
 
   /// One reconcile pass, with no single-flight of its own.
+  ///
+  /// The outcome is written only while the pass still serves the current
+  /// intent. One that was overtaken knows nothing about whoever is wanted now,
+  /// and calling them converged would let everything that waits for them, the
+  /// opt-in first, run on a device still carrying somebody else.
   Future<void> _runPushIdentityPass() async {
     await _loadPushIntent();
 
@@ -1109,8 +1144,10 @@ class NotificationManager {
       final String? actual = _blankToNull(await driver.currentExternalId());
 
       if (actual == intent) {
-        _pushIdentityConverged = true;
-        _pushIdentityError = null;
+        if (_pushIntent == intent) {
+          _pushIdentityConverged = true;
+          _pushIdentityError = null;
+        }
       } else {
         // Before the identity moves, never after. Everything this process
         // wrote belongs to the person the device is about to stop being, and
@@ -1131,10 +1168,12 @@ class NotificationManager {
         // observers, in [_onPushIdentityChanged], are the confirmation that it
         // reached the server.
         final String? readBack = _blankToNull(await driver.currentExternalId());
-        _pushIdentityConverged = readBack == intent;
-        _pushIdentityError = null;
+        if (_pushIntent == intent) {
+          _pushIdentityConverged = readBack == intent;
+          _pushIdentityError = null;
+        }
 
-        if (!_pushIdentityConverged) {
+        if (readBack != intent) {
           NotificationLog.error(
             'Push identity did not take: wanted "${intent ?? 'nobody'}", '
             'the device reports "${readBack ?? 'nobody'}".',
@@ -1145,7 +1184,7 @@ class NotificationManager {
       // Only onto an identity that actually landed. Writing an email address
       // and a name onto a device still carrying the previous person is the
       // leak this whole pass exists to prevent, wearing a different hat.
-      if (_pushIdentityConverged) {
+      if (_pushIntent == intent && _pushIdentityConverged) {
         await _applyPushAttributes(driver, intent);
       }
     } catch (e) {
@@ -1154,8 +1193,10 @@ class NotificationManager {
       // is not carrying the intent. A false [isPushIdentityConverged] with a
       // null [pushIdentityError] is the other case, where the call was issued
       // and simply did not take.
-      _pushIdentityConverged = false;
-      _pushIdentityError = e;
+      if (_pushIntent == intent) {
+        _pushIdentityConverged = false;
+        _pushIdentityError = e;
+      }
       NotificationLog.error(
         'Push identity operation failed for '
         '"${intent ?? 'sign-out'}": $e',
@@ -1164,8 +1205,16 @@ class NotificationManager {
 
     // Only when the intent has not moved since this pass captured it: a
     // caller that changed it while this pass was in the air owns its own
-    // pass, and reports for it there. See [onPushIdentityReconciled].
-    if (_pushIntent == intent && !_pushIdentityReconciledController.isClosed) {
+    // pass, and settles and reports for it there. See
+    // [onPushIdentityReconciled].
+    if (_pushIntent != intent) return;
+
+    // Not awaited: an SDK call that hangs or is refused must not hold a
+    // sign-out or a sign-in. After the identity, whether or not it landed, so
+    // an opt-in never comes before the login it belongs to.
+    unawaited(_signOutOptOut.settle());
+
+    if (!_pushIdentityReconciledController.isClosed) {
       _pushIdentityReconciledController.add(
         PushIdentityReconciled(
           intent: intent,
@@ -1182,10 +1231,23 @@ class NotificationManager {
   /// (a subscription change carries only the subscription half), never that the
   /// device carries none, so it is not evidence in either direction.
   void _onPushIdentityChanged(PushIdentityChange change) {
+    final bool? optedIn = change.optedIn;
+    if (optedIn != null) {
+      _isPushStateKnown = true;
+      _signOutOptOut.onOptedInReported(optedIn);
+    }
+
     final String? reported = _blankToNull(change.externalId);
     if (reported == null) return;
 
+    final bool wasConverged = _pushIdentityConverged;
     _pushIdentityConverged = reported == _pushIntent;
+
+    // An opt-in waits for the device to carry the new person, and this event
+    // can be the only thing that says it does.
+    if (_pushIdentityConverged && !wasConverged) {
+      unawaited(_signOutOptOut.settle());
+    }
   }
 
   /// Republishes a foreground push and refreshes the list behind it.
@@ -1602,7 +1664,13 @@ class NotificationManager {
   /// Returns `true` if permission was granted, `false` otherwise. See
   /// [PushDriver.requestPermission] for what a `false` does and does not say.
   Future<bool> requestPushPermission() async {
-    return await pushDriver.requestPermission();
+    final bool granted = await pushDriver.requestPermission();
+
+    // Asked for here because no event may follow: OneSignal's observer carries
+    // a bool, and a provisional permission granted in full was already true.
+    if (granted) unawaited(_signOutOptOut.settle());
+
+    return granted;
   }
 
   /// Open the platform page where this app's push permission is switched on.
@@ -1900,13 +1968,34 @@ class NotificationManager {
   /// is the sign-out call: it runs on a build with no push driver at all, and
   /// it is unconditional, where `want(null)` returns early on a device whose
   /// intent is already null.
+  ///
+  /// When [PushStateReporter.release] was not accepted for the session that
+  /// just ended, the device is also opted out of push, because the server
+  /// still sends to it; the next person's sign-in opts it in again. Without
+  /// the push-state endpoints there is no release to miss, and nothing is
+  /// opted out.
   Future<void> logoutPush() async {
+    // Read before the first await, while it still describes the session that
+    // is ending.
+    final bool registrationLeft = pushState.mayBeRegistered;
+
     // Here rather than in [stopPolling], which is NOT a sign-out: [startRealtime]
     // calls it on its way in, so clearing there would empty the bell every time
     // a socket comes up.
     _clearCachedNotifications();
 
+    // Only a device that was somebody's: this also runs on a signed-out boot
+    // and on every auth change of a guest.
+    await _loadPushIntent();
+    final bool owesOptOut = registrationLeft && _pushIntent != null;
+
+    // Before the intent goes, so a kill in between leaves the opt-out owed
+    // rather than forgotten. And again after it, because a pass still running
+    // for the person who left drops what is owed while they are the intent.
+    if (owesOptOut) await _signOutOptOut.owe();
     await want(null);
+    if (owesOptOut) await _signOutOptOut.owe();
+
     await reconcilePushIdentity();
   }
 

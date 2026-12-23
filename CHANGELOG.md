@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A device that signed out while the release could not reach the server takes no push once it is online again.** The server kept the registration and went on sending to the subscription id, which `logout()` does not detach. `Notify.logoutPush()` now also calls the driver's `optOut()` when a session ends and `Notify.pushState.release()` was not accepted for it (no network, a refusal, or a session that ended without one). The next sign-in calls `optIn()` again, and only for an opt-out this package made: the reason is stored in the vault under `magic_notifications.sign_out_opt_out` before the opt-out, survives a restart, and a person who switched push off stays off. A reason that cannot be stored means no opt-out. OneSignal's `optIn()` can raise the permission prompt, so it is called only with the permission `authorized` and waits for it otherwise, which on iOS leaves a provisional device without push until the permission is granted in full. Neither call holds up a sign-out. An app without both `push_state` paths behaves as before. (`lib/src/support/sign_out_opt_out.dart`, `lib/src/notification_manager.dart`, `test/support/sign_out_opt_out_test.dart`) (#84)
+- **`Notify.pushState` reports the same state again after the access token changed.** The memo of the last report did not know which token it was sent with, so a server that ties a registration to the token stayed without one until the next launch. A hash of the token is compared when a report is due, so nothing polls. `PushStateReporter.mayBeRegistered` says whether the server may still hold a registration nothing has withdrawn. (`lib/src/support/push_state_reporter.dart`, `test/support/push_state_reporter_test.dart`) (#84)
+- **A device detached at sign-out no longer reports itself again.** The SDK announces the detachment while the session still stands, and `Notify.pushState` answered it with a report, which registered the device that had just been released. (`lib/src/support/push_state_reporter.dart`, `test/support/push_state_reporter_test.dart`) (#84)
+- **The OneSignal drivers announce their first state.** On a phone the SDK reads the opt-in, the permission and the subscription id after `initialize` returned, and no observer reported them, so a cold start acted on an empty state until something changed. `onIdentityChanged` now carries the first state once, on the web too, and `NotificationManager.isPushStateKnown` says whether it came. (`lib/src/drivers/push/onesignal_driver.dart`, `lib/src/drivers/push/onesignal_web_driver.dart`, `test/drivers/push/`) (#84)
+- **An identity pass overtaken by another person no longer marks the device converged.** A sign-in of B while the login of A was running left `isPushIdentityConverged` and `pushIdentityError` describing A until B's own pass. Both are now written only while the pass serves the current intent. (`lib/src/notification_manager.dart`, `test/support/sign_out_opt_out_test.dart`) (#84)
+
+### Changed
+
+- **`Notify.pushState` reports a permission or subscription change only while `pushIntent` is the signed-in person's external id.** Three cases reported such a change before and no longer do: a guest who is declared as nobody, an app that never calls `Notify.initializePush`, and an app whose `notifications.push_state.external_id_prefix` differs from the prefix it declares. The last one is a mistake in the config, which also kept every sign-in from being reported, and it is now logged once. (`lib/src/support/push_state_reporter.dart`, `test/support/push_state_reporter_test.dart`) (#84)
+
 ## [1.2.2] - 2026-12-01
 
 ### Fixed
