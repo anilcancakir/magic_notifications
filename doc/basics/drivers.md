@@ -41,7 +41,7 @@ final PushDriver? driver = Notify.manager.pushDriverOrNull; // null when push is
 | `requestPermission()` | Raises the OS permission dialog; `true` when granted |
 | `canRaisePermissionRequest()` | `true` only while the OS has never asked (`permissionState()` is `notDetermined`) |
 | `canOpenPlatformSettings` / `openPlatformSettings()` | Whether the driver can open the app's own notification settings, and doing so. The base class answers `false` and throws `UnsupportedPlatformException`. |
-| `optIn()` / `optOut()` | Re-subscribe or unsubscribe without clearing the external id |
+| `optIn()` / `optOut()` | Re-subscribe or unsubscribe without clearing the external id. OneSignal's `optIn()` also requests the permission when it is not fully granted. The manager calls the pair itself around [a sign-out the server did not hear about](./shipping-push.md#telling-your-backend-whether-the-device-can-be-paged). |
 | `setTags(tags)` / `removeTag(key)` / `removeTags(keys)` | Segmentation tags; `removeTags` defaults to a loop over `removeTag` |
 | `addEmail(email)` / `removeEmail(email)` | Email subscription on the user. The base class logs that it has no email transport and sends nothing. |
 | `onNotificationReceived` | Broadcast stream; a push arrived while the app was in the foreground |

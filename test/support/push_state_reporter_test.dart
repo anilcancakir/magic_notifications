@@ -458,6 +458,29 @@ void main() {
       expect(reports(network).last['external_id'], 'user_u2');
     });
 
+    test('a changed access token reports the same state again, once', () async {
+      // A server that ties the registration to the token lost it with the old
+      // one, on the same session and with no `AuthLogout` in between.
+      final FakeNetworkDriver network = Http.fake();
+      useDriver();
+      final _User user = makeUser('u1');
+      Auth.fake();
+      Notify.pushState.watch();
+      await Auth.login(<String, dynamic>{'token': 'token-1'}, user);
+      await redeclare('user_u1');
+      expect(reports(network), hasLength(1));
+
+      await Auth.login(<String, dynamic>{'token': 'token-2'}, user);
+      await redeclare('user_u1');
+      await redeclare('user_u1');
+
+      expect(reports(network), hasLength(2));
+      expect(
+        reports(network).last['subscription_id'],
+        reports(network).first['subscription_id'],
+      );
+    });
+
     test('forget() lets an identical state be reported again', () async {
       final FakeNetworkDriver network = Http.fake();
       useDriver();
@@ -746,6 +769,42 @@ void main() {
         expect(reports(network), hasLength(1));
       },
     );
+
+    test('only an accepted release takes the registration back', () async {
+      Http.fake();
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      Http.fake(<String, MagicResponse>{releasePath: Http.response(null, 0)});
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      Http.fake();
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+
+      // The answer never came, so the server may have taken the report.
+      Http.fake(<String, MagicResponse>{reportPath: Http.response(null, 0)});
+      driver.changePermission(PushPermissionState.denied);
+      await pumpEventQueue();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      final FakeNetworkDriver network = Http.fake();
+      await Notify.pushState.release();
+      expect(releases(network), hasLength(1));
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+    });
+
+    test('a device with no subscription has no registration left', () async {
+      Http.fake();
+      useDriver().subscriptionId = null;
+      await declareIdentity();
+
+      await Notify.pushState.release();
+
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+    });
 
     test('a refused release can be tried again', () async {
       final FakeNetworkDriver network = Http.fake(<String, MagicResponse>{

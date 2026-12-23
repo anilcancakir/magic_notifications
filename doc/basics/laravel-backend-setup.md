@@ -513,7 +513,7 @@ Store it per `(user, subscription_id)` with `updateOrCreate`, stamp your own `re
 
 **`POST {release_path}`** carries `{"subscription_id": "..."}` only. Delete that one row for the session's user and answer `204`. The client calls it before `Auth.logout()` drops the token, and only for the device being signed out of: the person's other devices keep paging them.
 
-The client reports on change (sign-in, permission, subscription swap), never on a timer, and re-posts only after a refusal. A refused release is logged and the sign-out proceeds, so size your freshness horizon for a stale row.
+The client reports on change (sign-in, permission, subscription swap, a new access token), never on a timer, and re-posts only after a refusal. A refused release is logged, `Notify.logoutPush()` opts the device out of push, and the sign-out proceeds, so size your freshness horizon for a stale row.
 
 <a name="broadcast"></a>
 ## Socket Delivery (Broadcast)

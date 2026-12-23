@@ -31,7 +31,7 @@ lib/
     ├── drivers/push/               # PushDriver contract, OneSignalDriver, OneSignalWebDriver, JS interop
     ├── drivers/push_web/           # onesignal_factory.dart: conditional-import arms (_io, _web, _stub)
     ├── http/                       # NotificationsListController, NotificationPreferencesController
-    ├── support/                    # PushStateReporter (Notify.pushState), NotificationLog
+    ├── support/                    # PushStateReporter (Notify.pushState), SignOutOptOut, NotificationLog
     ├── ui/                         # NotificationViewRegistry, list and preferences views, NotificationDropdown, PushPrompt
     └── cli/                        # MagicNotificationsDowelProvider, commands/, support/xcode_configurations.dart
 

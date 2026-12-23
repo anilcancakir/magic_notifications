@@ -77,6 +77,19 @@ class PushStateReporter {
   /// and the server would have no row for the person now holding the phone.
   String? _lastReportedState;
 
+  /// The access token [_lastReportedState] was reported with.
+  ///
+  /// A server that ties a registration to the token loses it when the token is
+  /// replaced, so the memo only holds while the token does. Compared when a
+  /// report is due rather than watched: nothing announces a refreshed token.
+  String? _lastReportedToken;
+
+  /// Whether the server is known to hold no registration of this device.
+  ///
+  /// Survives [forget], because an app may drop the session before it detaches
+  /// the device, and the answer has to outlive the token.
+  bool _isReleased = false;
+
   /// The subscription id the last ACCEPTED report was written under.
   ///
   /// Held beside the memo rather than parsed out of it because it answers a
@@ -87,7 +100,7 @@ class PushStateReporter {
   String? _reportedSubscriptionId;
 
   /// The subscription id this session already released, so a second
-  /// [release] before anything new was reported posts nothing.
+  /// [release] before anything new was sent posts nothing.
   String? _releasedSubscriptionId;
 
   /// The release currently in the air, joined by a caller arriving mid-flight.
@@ -118,6 +131,14 @@ class PushStateReporter {
   /// A starter kit asks this before calling [release] from its sign-out path,
   /// so an app without the backend half pays nothing on the way out.
   bool get isConfigured => _reportPath != null && _releasePath != null;
+
+  /// Whether the server may still send to this device on the strength of a
+  /// report nothing has withdrawn.
+  ///
+  /// True until a [release] is accepted, a launch that has not reported yet
+  /// included, since an earlier one may have. Always false for an app that
+  /// does not name both endpoints.
+  bool get mayBeRegistered => isConfigured && !_isReleased;
 
   /// Starts keeping the backend's picture of this device current.
   ///
@@ -193,10 +214,12 @@ class PushStateReporter {
   ///
   /// Safe to call twice: a caller arriving mid-flight joins the release in
   /// the air, and a subscription this session already released is not posted
-  /// again until a new report is accepted for it.
+  /// again until a new report is sent for it.
   ///
   /// A refused or failed release is logged and the sign-out proceeds; the
   /// memo is left as it was, because the server still holds the old row.
+  /// [mayBeRegistered] then stays true, which is what makes
+  /// `Notify.logoutPush()` opt the device out.
   Future<void> release() {
     final Future<void>? inFlight = _releaseInFlight;
     if (inFlight != null) return inFlight;
@@ -231,6 +254,8 @@ class PushStateReporter {
 
     _watchedDriver = null;
     _lastReportedState = null;
+    _lastReportedToken = null;
+    _isReleased = false;
     _reportedSubscriptionId = null;
     _releasedSubscriptionId = null;
     _releaseInFlight = null;
@@ -286,7 +311,13 @@ class PushStateReporter {
           '|${snapshot.externalId ?? ''}'
           '|${snapshot.subscriptionId ?? ''}';
 
-      if (state == _lastReportedState) return;
+      final String? token = await Auth.getToken();
+      if (state == _lastReportedState && token == _lastReportedToken) return;
+
+      // Before the answer: a report the server took and whose answer was lost
+      // registers the device all the same.
+      _isReleased = false;
+      _releasedSubscriptionId = null;
 
       final MagicResponse response = await Http.post(
         path,
@@ -302,8 +333,8 @@ class PushStateReporter {
       }
 
       _lastReportedState = state;
+      _lastReportedToken = token;
       _reportedSubscriptionId = snapshot.subscriptionId;
-      _releasedSubscriptionId = null;
     } catch (error) {
       // Logged and left: the memo is untouched, so the next lifecycle event
       // reports again rather than this device going quiet.
@@ -325,7 +356,14 @@ class PushStateReporter {
           .pushDeliverySnapshot();
       final String? subscriptionId =
           snapshot.subscriptionId ?? _reportedSubscriptionId;
-      if (subscriptionId == null) return;
+      if (subscriptionId == null) {
+        // No subscription is nothing to send to; no answer is not the same.
+        if (snapshot.reachability != PushReachability.unavailable) {
+          _isReleased = true;
+        }
+
+        return;
+      }
       if (subscriptionId == _releasedSubscriptionId) return;
 
       final MagicResponse response = await Http.post(
@@ -346,6 +384,7 @@ class PushStateReporter {
       _lastReportedState = null;
       _reportedSubscriptionId = null;
       _releasedSubscriptionId = subscriptionId;
+      _isReleased = true;
     } catch (error) {
       NotificationLog.error('Push device release failed: $error');
     }
