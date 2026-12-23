@@ -86,6 +86,82 @@ void main() {
     });
   });
 
+  group('NotificationPreferencesController, a direct account switch', () {
+    setUp(() {
+      Auth.fake();
+      Http.fake((request) {
+        return MagicResponse(
+          data: <String, dynamic>{'data': _matrix()},
+          statusCode: 200,
+        );
+      });
+    });
+
+    tearDown(Auth.unfake);
+
+    for (final bool isAnswered in <bool>[true, false]) {
+      test('a read the next person started before the clear is made again, '
+          '${isAnswered ? 'answered' : 'in flight'}', () async {
+        await Notify.initializePush('user_A');
+
+        // The auth change: the screen reads at once, and the clear follows
+        // the declaration.
+        Auth.stateNotifier.value++;
+        final Future<void> reading = controller.fetchPreferences();
+        if (isAnswered) await reading;
+        await Notify.initializePush('user_B');
+        await reading;
+        await pumpEventQueue();
+
+        expect(controller.matrixNotifier.value, isNotEmpty);
+        expect(controller.isSuccess, isTrue);
+      });
+    }
+
+    test('a read the next person asked for during an older one is '
+        'made', () async {
+      final _GatedPreferencesDriver network = _GatedPreferencesDriver();
+      Magic.app.setInstance('network', network);
+      await Notify.initializePush('user_A');
+      final Future<void> theirs = controller.fetchPreferences();
+      await Future<void>.delayed(Duration.zero);
+
+      // The read of `user_A` is still in the air, so this one joins none and
+      // sends none; the clear has to know it was asked for.
+      Auth.stateNotifier.value++;
+      await controller.fetchPreferences();
+      await Notify.initializePush('user_B');
+      await pumpEventQueue();
+      network.answerGet(<String, dynamic>{});
+      await theirs;
+      network.answerGet(_matrix());
+      await pumpEventQueue();
+
+      expect(controller.matrixNotifier.value, isNotEmpty);
+    });
+
+    test('a sign-out does not read again for the person leaving', () async {
+      int reads = 0;
+      Http.fake((request) {
+        reads++;
+
+        return MagicResponse(
+          data: <String, dynamic>{'data': _matrix()},
+          statusCode: 200,
+        );
+      });
+      await Notify.initializePush('user_A');
+      await controller.fetchPreferences();
+      expect(reads, 1);
+
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(controller.matrixNotifier.value, isEmpty);
+      expect(reads, 1);
+    });
+  });
+
   group('NotificationPreferencesController — a session that ends mid-request', () {
     test(
       'a fetch in flight at sign-out cannot publish the previous matrix',

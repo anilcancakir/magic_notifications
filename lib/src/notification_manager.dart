@@ -2109,13 +2109,9 @@ class NotificationManager {
     }
     if (resets != _resets) return;
 
+    // Its pass settles after the count above went down, so what a person
+    // declared since could not be given back meanwhile is given back here.
     await reconcilePushIdentity();
-
-    // A person declared since may have settled while this was still running,
-    // when nothing is given back.
-    if (resets == _resets && _lastPersonDeclaration > declaration) {
-      unawaited(_signOutOptOut.settle());
-    }
   }
 
   /// Stores what the sign-out numbered [declaration] leaves behind: the

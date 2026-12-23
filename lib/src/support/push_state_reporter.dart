@@ -109,6 +109,10 @@ class PushStateReporter {
   int _reportsBegun = 0;
   final Map<Object, String?> _reportsInFlight = <Object, String?>{};
 
+  /// How many releases were asked for, so a report still being prepared can
+  /// tell that one was.
+  int _releasesAsked = 0;
+
   /// The person of the last report begun, and how often that changed, so a
   /// report can tell that another person's overlapped it.
   String? _lastReporter;
@@ -276,6 +280,7 @@ class PushStateReporter {
     final Future<void>? inFlight = _releaseInFlight;
     if (inFlight != null && _lastReleaseSession == _session) return inFlight;
 
+    _releasesAsked++;
     _lastReleaseSession = _session;
     final Future<void> attempt = _release();
     _releaseInFlight = attempt;
@@ -419,9 +424,11 @@ class PushStateReporter {
     );
 
     final int resets = _resets;
-    _reportsBegun++;
+    final int releasesAsked = _releasesAsked;
+    final int reportsBegun = ++_reportsBegun;
     final Object report = Object();
     _reportsInFlight[report] = person;
+    bool isSent = false;
 
     try {
       final PushDeliverySnapshot snapshot = await _manager
@@ -436,6 +443,9 @@ class PushStateReporter {
       // Sent now, it would go out under the token of the next session, which
       // reports for itself.
       if (session != _session) return;
+      // And after a release asked for meanwhile, it would bring back the
+      // registration that takes away.
+      if (releasesAsked != _releasesAsked) return;
       if (state == _lastReportedState && token == _lastReportedToken) return;
 
       // Before the answer: a report the server took and whose answer was lost
@@ -444,6 +454,7 @@ class PushStateReporter {
       _releasedSubscriptionId = null;
       final int memoGeneration = _memoGeneration;
 
+      isSent = true;
       final MagicResponse response = await Http.post(
         path,
         data: snapshot.toMap(),
@@ -479,7 +490,28 @@ class PushStateReporter {
       NotificationLog.error('Push delivery report failed: $error');
     } finally {
       _reportsInFlight.remove(report);
+      if (isSent && resets == _resets) _repairAfter(session, reportsBegun);
     }
+  }
+
+  /// Reports the person of now when a request sent in [session] ended in a
+  /// later one, whose own report may have reached the server before it.
+  ///
+  /// Whatever the answer was: a lost one can hide a request the server took.
+  /// While the current session has asked for a release, its sign-out is running
+  /// and a report would undo that. And without a report since [reportsBegun],
+  /// the one still to come repairs it.
+  ///
+  /// The memo goes in every case: a repair that fails, or is held back by a
+  /// release that is then refused, is owed to the next pass that way.
+  void _repairAfter(_Session session, int reportsBegun) {
+    if (session == _session) return;
+
+    _dropMemo();
+    if (_lastReleaseSession == _session) return;
+    if (reportsBegun == _reportsBegun) return;
+
+    _reportDriverChange();
   }
 
   /// The hash of the access token in use, or of the last one reported with
@@ -563,18 +595,7 @@ class PushStateReporter {
     } catch (error) {
       NotificationLog.error('Push device release failed: $error');
     } finally {
-      // Whatever the answer was: a lost one can hide a release the server
-      // took. While the current session has asked for a release, this one or
-      // another, its sign-out is running and a report would undo it.
-      final bool isLate = session != _session;
-      if (isSent &&
-          isLate &&
-          resets == _resets &&
-          _lastReleaseSession != _session &&
-          reportsBegun != _reportsBegun) {
-        _dropMemo();
-        _reportDriverChange();
-      }
+      if (isSent && resets == _resets) _repairAfter(session, reportsBegun);
     }
   }
 
