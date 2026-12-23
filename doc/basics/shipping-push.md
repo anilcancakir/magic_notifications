@@ -115,7 +115,7 @@ Future<void> signOut() async {
 }
 ```
 
-`watch()` reports after every identity reconcile for the signed-in person (`<external_id_prefix><Auth.id()>`, `user_` by default), whenever the driver's permission or subscription moves while `pushIntent` is the signed-in person's external id, and once as `unavailable` for a build with no push driver at all. A memo stops repeats. It is forgotten on every `AuthLogout`, and it does not hold for another access token: after a token change the next of those events reports again, even with the same state. Skip the release and the server keeps vouching for a handset the person has left, under their name, until its own freshness horizon expires.
+`watch()` reports after every identity reconcile for the signed-in person (`<external_id_prefix><Auth.id()>`, `user_` by default), whenever the driver's permission or subscription moves while `pushIntent` is the signed-in person's external id, and once as `unavailable` for a build with no push driver at all. A memo stops repeats. It is forgotten on every `AuthLogout` and when a request of an earlier session ended late, and it does not hold for another access token: after a token change the next of those events reports again, even with the same state. Skip the release and the server keeps vouching for a handset the person has left, under their name, until its own freshness horizon expires.
 
 A release needs the network. When none was accepted for the session that ends, the server still sends to the subscription id, so `Notify.logoutPush()` also opts the device out of push:
 

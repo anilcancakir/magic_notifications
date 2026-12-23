@@ -186,6 +186,9 @@ class _LateReleases extends FakeNetworkDriver {
 
   final List<Completer<void>> heldReports = <Completer<void>>[];
 
+  /// Whether a request sent now never reaches the server.
+  bool isOffline = false;
+
   /// Whether the server takes a report and its answer is lost.
   bool loseReportAnswers = false;
 
@@ -201,6 +204,7 @@ class _LateReleases extends FakeNetworkDriver {
     Map<String, String>? headers,
   }) async {
     sent.add(url.endsWith('/release') ? 'release' : 'report');
+    if (isOffline) return Http.response(null, 0);
     if (url.endsWith('/release')) {
       final Completer<void> release = Completer<void>();
       held.add(release);
@@ -1243,6 +1247,60 @@ void main() {
         expect(network.taken, <String>['report', 'report', 'report']);
       });
     }
+
+    test('a repair that fails offline is owed to the next pass', () async {
+      final _LateReleases network = _LateReleases()..holdReports = true;
+      Magic.app.setInstance('network', network);
+      useDriver();
+      await declareIdentity();
+      final Completer<void> late = network.heldReports.single;
+      network.holdReports = false;
+      await Notify.logoutPush();
+      await Auth.logout();
+      signIn('u2');
+      await redeclare('user_u2');
+
+      network
+        ..isOffline = true
+        ..loseReportAnswers = true;
+      late.complete();
+      await pumpEventQueue();
+      expect(network.sent, hasLength(3));
+      expect(network.registered, 'user_u1');
+
+      network
+        ..isOffline = false
+        ..loseReportAnswers = false;
+      await redeclare('user_u2');
+      expect(network.registered, 'user_u2');
+
+      await redeclare('user_u2');
+      expect(network.sent, hasLength(4));
+    });
+
+    test('a repair a refused release held back is owed to the next '
+        'pass', () async {
+      final _LateReleases network = _LateReleases()..holdReports = true;
+      Magic.app.setInstance('network', network);
+      useDriver();
+      await declareIdentity();
+      final Completer<void> late = network.heldReports.single;
+      network.holdReports = false;
+      await Notify.logoutPush();
+      await Auth.logout();
+      signIn('u2');
+      await redeclare('user_u2');
+
+      network.isOffline = true;
+      await Notify.pushState.release();
+      late.complete();
+      await pumpEventQueue();
+      expect(network.registered, 'user_u1');
+
+      network.isOffline = false;
+      await redeclare('user_u2');
+      expect(network.registered, 'user_u2');
+    });
 
     // One begun after the release was asked for is sent, and leaves the
     // registration open: see the overlap tests above.

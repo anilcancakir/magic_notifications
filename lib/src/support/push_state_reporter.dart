@@ -501,12 +501,16 @@ class PushStateReporter {
   /// While the current session has asked for a release, its sign-out is running
   /// and a report would undo that. And without a report since [reportsBegun],
   /// the one still to come repairs it.
+  ///
+  /// The memo goes in every case: a repair that fails, or is held back by a
+  /// release that is then refused, is owed to the next pass that way.
   void _repairAfter(_Session session, int reportsBegun) {
     if (session == _session) return;
+
+    _dropMemo();
     if (_lastReleaseSession == _session) return;
     if (reportsBegun == _reportsBegun) return;
 
-    _dropMemo();
     _reportDriverChange();
   }
 
