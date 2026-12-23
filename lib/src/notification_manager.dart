@@ -86,6 +86,18 @@ class NotificationManager {
   /// device subscribed as the person who just signed out.
   Future<void>? _pushIntentLoad;
 
+  /// How many declarations were made, a sign-out being the declaration of
+  /// nobody. A call takes its number before its first await, so the numbers
+  /// follow the calls and not the vault reads behind them.
+  int _declarations = 0;
+
+  /// The number of the last declaration that named a person.
+  int _lastPersonDeclaration = 0;
+
+  /// The intent writes so far, so that they reach the vault in the order they
+  /// were made.
+  Future<void> _intentWrites = Future<void>.value();
+
   /// Whether the device is known to carry [_pushIntent].
   bool _pushIdentityConverged = false;
 
@@ -412,6 +424,10 @@ class NotificationManager {
     _pushIntent = null;
     _pushIntentLoaded = false;
     _pushIntentLoad = null;
+    // Moved on rather than zeroed: a call of the previous test must not find
+    // its own number current.
+    _declarations++;
+    _intentWrites = Future<void>.value();
     _pushIdentityConverged = false;
     _pushIdentityError = null;
     _reconciledIntent = null;
@@ -971,6 +987,10 @@ class NotificationManager {
   ///
   /// Nothing is sent to the SDK here; [reconcilePushIdentity] does that.
   ///
+  /// The last call wins, in the order the calls were made: one that a later
+  /// [want], [initializePush] or [logoutPush] overtook while it waited for the
+  /// vault records nothing.
+  ///
   /// This is also the one path that can raise a permission prompt, and only
   /// when [autoRequestOnLoginKey] is switched on. Declaring SOMEBODY is the
   /// trigger, because that is the moment the app has just earned the right to
@@ -980,6 +1000,26 @@ class NotificationManager {
   Future<void> want(String? externalId) async {
     final String? wanted = _blankToNull(externalId);
 
+    await _recordIntent(wanted, _declare(wanted));
+  }
+
+  /// Takes the number of a new declaration. Called before the first await.
+  int _declare(String? wanted) {
+    final int declaration = ++_declarations;
+    if (wanted != null) _lastPersonDeclaration = declaration;
+
+    return declaration;
+  }
+
+  /// Makes [wanted] the intent, unless a later call than [declaration] was
+  /// made by the time the vault has answered.
+  ///
+  /// [asksPermission] is false for a caller that asks by itself.
+  Future<void> _recordIntent(
+    String? wanted,
+    int declaration, {
+    bool asksPermission = true,
+  }) async {
     // The vault is read BEFORE the equality check, and the check is what makes
     // that load load-bearing: on a signed-out cold boot `logoutPush()` calls
     // this with null while the in-memory intent is still null and the vault
@@ -988,6 +1028,7 @@ class NotificationManager {
     // boot. The load is a no-op once it has run, so a `want` that follows one
     // still overwrites what the vault held.
     await _loadPushIntent();
+    if (declaration != _declarations) return;
 
     // Fired for a DECLARATION, not for a change, so it sits in front of the
     // equality check below: an app that switches the key on ships an update to
@@ -1000,7 +1041,9 @@ class NotificationManager {
     // [reconcilePushIdentity]. Awaiting it would hold the identity reconcile,
     // and with it every guarantee that depends on the device carrying the
     // right subject, behind a dialog somebody may never look at.
-    if (wanted != null) unawaited(_autoRequestPermissionOnLogin());
+    if (wanted != null && asksPermission) {
+      unawaited(_autoRequestPermissionOnLogin());
+    }
 
     if (_pushIntent == wanted) return;
 
@@ -1395,7 +1438,11 @@ class NotificationManager {
   /// A build with no `VaultServiceProvider` registered has no vault to write
   /// to; that is an absent capability rather than a failure, and the in-memory
   /// intent still governs this process.
-  Future<void> _persistPushIntent(String? externalId) async {
+  Future<void> _persistPushIntent(String? externalId) =>
+      _intentWrites = _intentWrites.then((_) => _writePushIntent(externalId));
+
+  /// One intent write. Never throws, or it would end [_intentWrites].
+  Future<void> _writePushIntent(String? externalId) async {
     if (!Magic.bound('vault')) return;
 
     try {
@@ -1648,14 +1695,27 @@ class NotificationManager {
     Map<String, dynamic> config, {
     String? externalId,
   }) async {
-    await pushDriver.initialize(config);
+    if (externalId == null) {
+      await pushDriver.initialize(config);
 
-    if (externalId == null) return;
+      return;
+    }
 
     // Through the intent, not straight to `login`: one path reaches the SDK's
     // identity, so an initialisation that fails to log in is recorded in the
-    // same place a later reconcile reads.
-    await want(externalId);
+    // same place a later reconcile reads. And in front of the SDK, because
+    // this call has overtaken a sign-out still running: were nothing recorded
+    // when the SDK refuses, the device would stay the person's who left.
+    final String? wanted = _blankToNull(externalId);
+    final int declaration = _declare(wanted);
+    await _recordIntent(wanted, declaration, asksPermission: false);
+
+    await pushDriver.initialize(config);
+
+    // Only now is there an SDK to ask through.
+    if (wanted != null && declaration == _declarations) {
+      unawaited(_autoRequestPermissionOnLogin());
+    }
     await reconcilePushIdentity();
   }
 
@@ -1974,7 +2034,13 @@ class NotificationManager {
   /// still sends to it; the next person's sign-in opts it in again. Without
   /// the push-state endpoints there is no release to miss, and nothing is
   /// opted out.
+  ///
+  /// It ends the session it was called for and no later one: somebody
+  /// declared while it runs stays declared, and an opt-out it had come to is
+  /// taken back for them.
   Future<void> logoutPush() async {
+    final int declaration = _declare(null);
+
     // Read before the first await, while it still describes the session that
     // is ending.
     final bool registrationLeft = pushState.mayBeRegistered;
@@ -1987,15 +2053,21 @@ class NotificationManager {
     // Only a device that was somebody's: this also runs on a signed-out boot
     // and on every auth change of a guest.
     await _loadPushIntent();
-    final bool owesOptOut = registrationLeft && _pushIntent != null;
+    final bool owesOptOut =
+        declaration == _declarations && registrationLeft && _pushIntent != null;
 
     // Before the intent goes, so a kill in between leaves the opt-out owed
     // rather than forgotten. And again after it, because a pass still running
     // for the person who left drops what is owed while they are the intent.
+    // Not over a person declared since; another sign-out changes nothing.
     if (owesOptOut) await _signOutOptOut.owe();
-    await want(null);
-    if (owesOptOut) await _signOutOptOut.owe();
+    await _recordIntent(null, declaration);
+    if (owesOptOut && _lastPersonDeclaration < declaration) {
+      await _signOutOptOut.owe();
+    }
 
+    // Overtaken or not: the pass settles, which drops an opt-out stored above
+    // for a person who is signed in now.
     await reconcilePushIdentity();
   }
 

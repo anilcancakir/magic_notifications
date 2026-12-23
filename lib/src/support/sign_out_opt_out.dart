@@ -147,6 +147,14 @@ class SignOutOptOut {
 
         return;
       }
+
+      // Somebody signed in during that write, and nothing was switched off.
+      if (_manager.pushIntent != null) {
+        _state = null;
+        await _persist();
+
+        return;
+      }
     }
 
     // A throw keeps `applied`, because the call may have taken effect all the

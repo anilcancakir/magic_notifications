@@ -52,6 +52,9 @@ class _SwitchingPushDriver extends PushDriver {
   /// When set, `login` waits on it.
   Completer<void>? loginGate;
 
+  /// When set, `initialize` waits on it.
+  Completer<void>? initializeGate;
+
   /// When set, `login` throws it.
   Object? loginError;
 
@@ -114,7 +117,8 @@ class _SwitchingPushDriver extends PushDriver {
   }
 
   @override
-  Future<void> initialize(Map<String, dynamic> config) async {}
+  Future<void> initialize(Map<String, dynamic> config) async =>
+      initializeGate?.future;
 
   @override
   Future<void> login(String externalId) async {
@@ -177,6 +181,43 @@ class _SwitchingPushDriver extends PushDriver {
 
   @override
   Stream<PushIdentityChange> get onIdentityChanged => _identities.stream;
+}
+
+/// A vault that answers every call only after some turns of the event loop.
+class _SlowVault extends MagicVaultService {
+  _SlowVault() : super.forTesting();
+
+  final Map<String, String> values = <String, String>{};
+
+  int getTurns = 3;
+  int putTurns = 3;
+  int removeTurns = 3;
+
+  @override
+  Future<String?> get(String key) async {
+    await _wait(getTurns);
+
+    return values[key];
+  }
+
+  @override
+  Future<void> put(String key, String value) async {
+    await _wait(putTurns);
+    values[key] = value;
+  }
+
+  @override
+  Future<void> remove(String key) async {
+    await _wait(removeTurns);
+    values.remove(key);
+  }
+}
+
+/// Lets [turns] turns of the event loop pass.
+Future<void> _wait(int turns) async {
+  for (int turn = 0; turn < turns; turn++) {
+    await Future<void>.delayed(Duration.zero);
+  }
 }
 
 /// A vault whose reads and writes fail while a test says so.
@@ -898,6 +939,224 @@ void main() {
 
       expect(driver.switches, isEmpty);
       expect(device.disabled, isTrue);
+    });
+  });
+
+  group('the last call wins', () {
+    late _SlowVault vault;
+
+    setUp(() {
+      vault = _SlowVault();
+      Magic.app.setInstance('vault', vault);
+    });
+
+    /// Everything the slow vault, the passes and the queue still have to do.
+    Future<void> settled() => pumpEventQueue(times: 100);
+
+    void holdSession(String id) => Auth.fake(
+      user: _User()
+        ..fill(<String, dynamic>{'id': id})
+        ..exists = true,
+    );
+
+    /// Signs `u1` in and leaves the device as an earlier session would, then
+    /// loses the network, so every sign-out owes an opt-out when [owed].
+    Future<void> signedIn({required bool owed}) async {
+      vault.values.clear();
+      device = _Device();
+      goOnline(online: true);
+      launch();
+      await signIn('u1');
+      await settled();
+      if (!owed) await Notify.pushState.release();
+      goOnline(online: false);
+    }
+
+    void expectHeldBy(String id, {required String reason}) {
+      expect(Notify.manager.pushIntent, 'user_$id', reason: reason);
+      expect(device.externalId, 'user_$id', reason: reason);
+      expect(device.disabled, isFalse, reason: reason);
+      expect(vault.values, <String, String>{
+        NotificationManager.pushIntentKey: 'user_$id',
+      }, reason: reason);
+    }
+
+    void expectNobody({required bool optedOut, required String reason}) {
+      expect(Notify.manager.pushIntent, isNull, reason: reason);
+      expect(device.externalId, isNull, reason: reason);
+      expect(device.disabled, optedOut, reason: reason);
+      expect(
+        vault.values[NotificationManager.pushIntentKey],
+        isNull,
+        reason: reason,
+      );
+    }
+
+    for (final bool owed in <bool>[true, false]) {
+      final String label = owed ? 'with an opt-out owed' : 'with none owed';
+
+      test('a sign-in overtakes a sign-out at once, $label', () async {
+        await signedIn(owed: owed);
+
+        final Future<void> leaving = Notify.logoutPush();
+        holdSession('u2');
+        await Notify.initializePush('user_u2');
+        await leaving;
+        await settled();
+
+        expectHeldBy('u2', reason: label);
+        expect(driver.switches, isEmpty);
+      });
+
+      test('a sign-in at any turn of a sign-out stands, $label', () async {
+        for (int turns = 0; turns < 40; turns++) {
+          for (final String next in <String>['u1', 'u2']) {
+            await signedIn(owed: owed);
+
+            final Future<void> leaving = Notify.logoutPush();
+            await _wait(turns);
+            holdSession(next);
+            await Notify.initializePush('user_$next');
+            await leaving;
+            await settled();
+
+            expectHeldBy(next, reason: '$next after $turns turns');
+          }
+        }
+      });
+
+      test('a sign-out at any turn of a sign-in stands, $label', () async {
+        for (int turns = 0; turns < 40; turns++) {
+          await signedIn(owed: owed);
+
+          holdSession('u2');
+          final Future<void> arriving = Notify.initializePush('user_u2');
+          await _wait(turns);
+          await Notify.logoutPush();
+          await arriving;
+          await settled();
+
+          // A report of `u2` whose answer never came may have arrived.
+          expectNobody(
+            optedOut: owed || reports().isNotEmpty,
+            reason: 'after $turns turns',
+          );
+        }
+      });
+
+      test('sign-out, sign-in, sign-out ends as nobody, $label', () async {
+        for (int turns = 0; turns < 20; turns++) {
+          await signedIn(owed: owed);
+
+          final Future<void> first = Notify.logoutPush();
+          await _wait(turns);
+          holdSession('u2');
+          final Future<void> arriving = Notify.initializePush('user_u2');
+          await _wait(turns);
+          final Future<void> second = Notify.logoutPush();
+          await Future.wait(<Future<void>>[first, arriving, second]);
+          await settled();
+
+          expectNobody(
+            optedOut: owed || reports().isNotEmpty,
+            reason: '$turns turns between',
+          );
+        }
+      });
+
+      test('two sign-outs end as one, $label', () async {
+        for (int turns = 0; turns < 40; turns++) {
+          await signedIn(owed: owed);
+
+          final Future<void> first = Notify.logoutPush();
+          await _wait(turns);
+          final Future<void> second = Notify.logoutPush();
+          await Future.wait(<Future<void>>[first, second]);
+          await settled();
+
+          expectNobody(optedOut: owed, reason: 'after $turns turns');
+          expect(driver.switches, owed ? <String>['optOut'] : isEmpty);
+        }
+      });
+    }
+
+    test('a login after the release of a guest is declared', () async {
+      // Nobody was declared, and the vault has not been read in this launch.
+      final Future<void> release = Notify.logoutPush();
+      holdSession('u1');
+      await Notify.initializePush('user_u1');
+      await release;
+      await settled();
+
+      expectHeldBy('u1', reason: 'guest');
+      expect(driver.switches, isEmpty);
+    });
+
+    test('writes reach the vault in the order of the calls', () async {
+      // Without an opt-out to store, which would wait for the same vault.
+      Config.set('notifications.push_state.release_path', null);
+      vault.putTurns = 20;
+      holdSession('u1');
+      final Future<void> arriving = Notify.initializePush('user_u1');
+      await _wait(6);
+      expect(Notify.manager.pushIntent, 'user_u1');
+
+      await Notify.logoutPush();
+      await arriving;
+      await settled();
+
+      expect(vault.values[NotificationManager.pushIntentKey], isNull);
+    });
+
+    test('a sign-in overtaken by a sign-out asks for nothing', () async {
+      Config.set(NotificationManager.autoRequestOnLoginKey, true);
+      addTearDown(
+        () => Config.set(NotificationManager.autoRequestOnLoginKey, null),
+      );
+      device.permission = PushPermissionState.notDetermined;
+
+      final Future<void> arriving = Notify.initializePush('user_u1');
+      await Notify.logoutPush();
+      await arriving;
+      await settled();
+
+      expect(device.permission, PushPermissionState.notDetermined);
+    });
+
+    test('an initialisation is ordered by its call, not by its end', () async {
+      await signedIn(owed: true);
+      driver.initializeGate = Completer<void>();
+
+      final Future<void> arriving = Notify.manager.initializePush(
+        <String, dynamic>{},
+        externalId: 'user_u2',
+      );
+      await Notify.logoutPush();
+      driver.initializeGate!.complete();
+      await arriving;
+      await settled();
+
+      expectNobody(optedOut: true, reason: 'signed out last');
+    });
+
+    test('an initialisation that fails does not keep the person who '
+        'left', () async {
+      await signedIn(owed: false);
+      driver.initializeGate = Completer<void>();
+
+      final Future<void> leaving = Notify.logoutPush();
+      final Future<void> arriving = Notify.manager.initializePush(
+        <String, dynamic>{},
+        externalId: 'user_u2',
+      );
+      final Future<void> refused = expectLater(arriving, throwsStateError);
+      await _wait(10);
+      driver.initializeGate!.completeError(StateError('no SDK'));
+      await refused;
+      await leaving;
+      await settled();
+
+      expect(Notify.manager.pushIntent, 'user_u2');
     });
   });
 

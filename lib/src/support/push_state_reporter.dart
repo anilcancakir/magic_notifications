@@ -99,6 +99,10 @@ class PushStateReporter {
   int _reportsBegun = 0;
   final Set<Object> _reportsInFlight = <Object>{};
 
+  /// How many sessions ended while [watch] was armed, so a release can tell
+  /// that it outlived its own.
+  int _sessionsEnded = 0;
+
   /// The subscription id the last ACCEPTED report was written under.
   ///
   /// Held beside the memo rather than parsed out of it because it answers a
@@ -237,6 +241,10 @@ class PushStateReporter {
   /// memo is left as it was, because the server still holds the old row.
   /// [mayBeRegistered] then stays true, which is what makes
   /// `Notify.logoutPush()` opt the device out.
+  ///
+  /// A release that ends in a later session than it began in may have reached
+  /// the server after that session's report and removed it, so the device is
+  /// reported again.
   Future<void> release() {
     final Future<void>? inFlight = _releaseInFlight;
     if (inFlight != null) return inFlight;
@@ -254,6 +262,7 @@ class PushStateReporter {
   /// Runs on every `AuthLogout` once [watch] is armed. The reported
   /// subscription id stays: it names this device's own row.
   void forget() {
+    _sessionsEnded++;
     _lastReportedState = null;
     _lastReportedToken = null;
     _releasedSubscriptionId = null;
@@ -424,6 +433,9 @@ class PushStateReporter {
 
     final int reportsBegun = _reportsBegun;
     final bool isAlone = _reportsInFlight.isEmpty;
+    final int sessionsEnded = _sessionsEnded;
+    final String? person = _currentExternalId();
+    bool isSent = false;
 
     try {
       // 2. Which device this is. The manager's read answers `unavailable` with
@@ -447,6 +459,7 @@ class PushStateReporter {
       }
       if (subscriptionId == _releasedSubscriptionId) return;
 
+      isSent = true;
       final MagicResponse response = await Http.post(
         path,
         data: <String, dynamic>{'subscription_id': subscriptionId},
@@ -473,6 +486,16 @@ class PushStateReporter {
       }
     } catch (error) {
       NotificationLog.error('Push device release failed: $error');
+    } finally {
+      // Whatever the answer was: a lost one can hide a release the server
+      // took. Within the same session it is the sign-out still running, and a
+      // report would undo the release.
+      final bool isLate =
+          sessionsEnded != _sessionsEnded || person != _currentExternalId();
+      if (isSent && isLate && reportsBegun != _reportsBegun) {
+        _lastReportedState = null;
+        _reportDriverChange();
+      }
     }
   }
 

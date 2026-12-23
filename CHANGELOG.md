@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A sign-out still running no longer clears the identity of the person who signs in after it.** Since 1.3.0 `Notify.logoutPush()` waits for the vault before it declares nobody, so a sign-in in that window was overwritten and got no push until something declared the person again. The last call now wins, in the order of the calls: `want()`, `initializePush` and `logoutPush()` take their place before they wait for anything, and an overtaken one records nothing. An overtaken sign-out makes no opt-out, one it already stored is dropped, one it already made is reversed as at any sign-in, and an overtaken sign-in declares nobody and asks for no permission. Intent writes reach the vault in the order they were made. `NotificationManager.initializePush(config, externalId:)` records the person before it initialises the driver, so an SDK that refuses to start leaves the new person declared. (`lib/src/notification_manager.dart`, `lib/src/support/sign_out_opt_out.dart`, `test/support/sign_out_opt_out_test.dart`) (#87)
+- **A release that reaches the server after the next session's report no longer leaves that person unregistered.** `Notify.pushState` reports the device again when a release ends in a later session than it began in, also when its answer was lost. (`lib/src/support/push_state_reporter.dart`, `test/support/push_state_reporter_test.dart`) (#87)
+
 ## [1.3.0] - 2026-12-23
 
 ### Fixed

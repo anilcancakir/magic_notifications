@@ -163,6 +163,37 @@ class _HeldReports extends FakeNetworkDriver {
   }
 }
 
+/// A server that keeps one registration, and takes a release only when the
+/// test lets it through.
+class _LateReleases extends FakeNetworkDriver {
+  final List<Completer<void>> held = <Completer<void>>[];
+
+  /// Whether the server takes a release and its answer is lost.
+  bool loseAnswers = false;
+
+  /// The external id the server would send to on this device.
+  String? registered;
+
+  @override
+  Future<MagicResponse> post(
+    String url, {
+    dynamic data,
+    Map<String, String>? headers,
+  }) async {
+    if (url.endsWith('/release')) {
+      final Completer<void> release = Completer<void>();
+      held.add(release);
+      await release.future;
+      registered = null;
+      if (loseAnswers) return Http.response(null, 0);
+    } else if (url.endsWith('/push-state')) {
+      registered = (data as Map<String, dynamic>)['external_id'] as String?;
+    }
+
+    return super.post(url, data: data, headers: headers);
+  }
+}
+
 /// A guard whose token store does not answer.
 class _LockedAuth extends FakeAuthManager {
   _LockedAuth(Authenticatable user) : super(user: user);
@@ -991,6 +1022,51 @@ void main() {
       await pumpEventQueue();
 
       expect(Notify.pushState.mayBeRegistered, isTrue);
+    });
+
+    for (final bool loseAnswers in <bool>[false, true]) {
+      for (final String next in <String>['u1', 'u2']) {
+        test('one the server takes after the report of $next leaves $next '
+            'registered${loseAnswers ? ', its answer lost' : ''}', () async {
+          final _LateReleases network = _LateReleases()
+            ..loseAnswers = loseAnswers;
+          Magic.app.setInstance('network', network);
+          useDriver();
+          await declareIdentity();
+          expect(network.registered, 'user_u1');
+
+          final Future<void> release = Notify.pushState.release();
+          await pumpEventQueue();
+          await Notify.logoutPush();
+          await Auth.logout();
+          signIn(next);
+          await redeclare('user_$next');
+          expect(network.registered, 'user_$next');
+
+          network.held.single.complete();
+          await release;
+          await pumpEventQueue();
+
+          expect(network.registered, 'user_$next');
+        });
+      }
+    }
+
+    test('one that ends after its own session registers nobody', () async {
+      final _LateReleases network = _LateReleases();
+      Magic.app.setInstance('network', network);
+      useDriver();
+      await declareIdentity();
+
+      final Future<void> release = Notify.pushState.release();
+      await pumpEventQueue();
+      await Notify.logoutPush();
+      await Auth.logout();
+      network.held.single.complete();
+      await release;
+      await pumpEventQueue();
+
+      expect(network.registered, isNull);
     });
 
     test('a refused release can be tried again', () async {

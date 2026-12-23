@@ -125,6 +125,7 @@ A release needs the network. When none was accepted for the session that ends, t
 | The release failed, was refused or was never made | The driver's `optOut()` runs behind the sign-out. One that throws, or that a kill cut short, is made again when the app next reconciles signed out. |
 | The vault cannot store why the device is opted out, or the app binds none | No opt-out, because no later launch could reverse it. It is tried again at the next reconcile. |
 | Anybody signs in on the device afterwards, in this launch or a later one | The driver's `optIn()` runs once the device carries them. |
+| Somebody signs in while `logoutPush()` is still running | The last call wins, so the sign-in stands. An opt-out not made yet is dropped, and one already made is reversed like any other. |
 | The permission is not `authorized` at that sign-in | No `optIn()` yet, because OneSignal's raises a permission dialog there. It runs once the permission is granted, through `Notify.requestPushPermission()` or in the system settings (at the next reconcile, when the SDK reports no change). |
 | The device holds a provisional permission (iOS) | It is opted out like any other, and gets no push again until the permission is granted in full. |
 | The person had opted out themselves | Nothing is changed, at the sign-out or at the next sign-in. |
