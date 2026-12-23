@@ -46,6 +46,21 @@ void main() {
   });
 
   group('NotificationPreferencesController — session boundary', () {
+    test('a controller no view initialised is cleared too', () async {
+      Http.fake((request) {
+        return MagicResponse(
+          data: <String, dynamic>{'data': _matrix()},
+          statusCode: 200,
+        );
+      });
+      await controller.fetchPreferences();
+      expect(controller.matrixNotifier.value, isNotEmpty);
+
+      await Notify.logoutPush();
+
+      expect(controller.matrixNotifier.value, isEmpty);
+    });
+
     test('signing out drops the previous person\'s preference matrix', () async {
       Http.fake((request) {
         return MagicResponse(

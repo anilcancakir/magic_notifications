@@ -48,18 +48,17 @@ class NotificationsListController extends MagicController
   /// `build` paints A's incident titles out of [pageNotifier] before `onInit`'s
   /// refresh lands. [loadPage]'s catch then deliberately leaves the rows up, so
   /// a refresh that fails leaves A's rows on B's screen indefinitely.
-  late final StreamSubscription<void> _sessionCleared = Notify
-      .manager
-      .onSessionCleared
-      .listen((_) => _clearSession());
+  ///
+  /// Made in the constructor and not in `onInit`, which magic calls only for
+  /// the controller that backs a view: a host drawing its own screen over
+  /// [instance] never gets it.
+  late final StreamSubscription<void> _sessionCleared;
 
-  @override
-  void onInit() {
-    // Touched so the late field initialises: the subscription has to exist from
-    // the moment the controller does, not from the first sign-out after
-    // something happened to read it.
-    _sessionCleared;
-    super.onInit();
+  /// Creates a controller that follows the end of a session from now on.
+  NotificationsListController() {
+    _sessionCleared = Notify.manager.onSessionCleared.listen(
+      (_) => _clearSession(),
+    );
   }
 
   /// The session a read belongs to.
