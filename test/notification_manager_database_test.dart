@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:magic/magic.dart';
 import 'package:magic_notifications/src/models/database_notification.dart';
 import 'package:magic_notifications/src/notification_manager.dart';
 
@@ -85,6 +86,49 @@ void main() {
         manager.deleteNotification('test-id'),
         throwsA(anything),
       );
+    });
+
+    test('unreadCount() reads count, and data.count without it', () async {
+      addTearDown(Http.unfake);
+
+      for (final (Object? body, int expected) in <(Object?, int)>[
+        (<String, dynamic>{'count': 5}, 5),
+        (
+          <String, dynamic>{
+            'data': <String, dynamic>{'count': 5},
+          },
+          5,
+        ),
+        // Both keys: the documented one decides, a zero included.
+        (
+          <String, dynamic>{
+            'count': 0,
+            'data': <String, dynamic>{'count': 5},
+          },
+          0,
+        ),
+        (<String, dynamic>{'data': <dynamic>[]}, 0),
+        (<String, dynamic>{}, 0),
+      ]) {
+        Http.fake(
+          (MagicRequest _) => MagicResponse(data: body, statusCode: 200),
+        );
+
+        expect(await manager.unreadCount(), expected, reason: '$body');
+      }
+    });
+
+    test('an id goes into the path encoded', () async {
+      final FakeNetworkDriver network = Http.fake();
+      addTearDown(Http.unfake);
+
+      await manager.markAsRead('a/b?c#d');
+      await manager.deleteNotification('a/b?c#d');
+
+      expect(network.recorded.map((entry) => entry.$1.url), <String>[
+        '/notifications/a%2Fb%3Fc%23d/read',
+        '/notifications/a%2Fb%3Fc%23d',
+      ]);
     });
 
     test('refreshNotifications() is alias for fetchNotifications', () async {

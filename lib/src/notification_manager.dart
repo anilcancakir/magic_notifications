@@ -635,13 +635,20 @@ class NotificationManager {
 
   /// Get unread notification count.
   ///
-  /// Returns count of unread notifications from backend.
+  /// Read from `count`, or from `data.count` in an answer without it, which is
+  /// how `magic-starter-laravel` wraps it. `0` on a failure.
   Future<int> unreadCount() async {
     try {
       final response = await Http.get('/notifications/unread-count');
 
       if (response.successful) {
-        return (response.data['count'] as num?)?.toInt() ?? 0;
+        final Object? body = response.data;
+        final Object? wrapped = body is Map ? body['data'] : null;
+        final Object? count =
+            (body is Map ? body['count'] : null) ??
+            (wrapped is Map ? wrapped['count'] : null);
+
+        return (count as num?)?.toInt() ?? 0;
       }
     } catch (e) {
       NotificationLog.error('Failed to get unread count: $e');
@@ -664,7 +671,7 @@ class NotificationManager {
 
     // Sync with backend
     try {
-      await Http.post('/notifications/$id/read');
+      await Http.post('/notifications/${Uri.encodeComponent(id)}/read');
     } catch (e) {
       NotificationLog.error('Failed to mark notification as read: $e');
       // Revert optimistic update on failure
@@ -718,7 +725,7 @@ class NotificationManager {
 
     // Sync with backend
     try {
-      await Http.delete('/notifications/$id');
+      await Http.delete('/notifications/${Uri.encodeComponent(id)}');
     } catch (e) {
       NotificationLog.error('Failed to delete notification: $e');
       // Revert optimistic update on failure
