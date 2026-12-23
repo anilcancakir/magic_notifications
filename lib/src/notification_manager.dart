@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:magic/magic.dart';
 import 'package:magic_socket/magic_socket.dart';
+import 'package:meta/meta.dart';
 
 import 'contracts/channel.dart';
 import 'contracts/notifiable.dart';
@@ -969,7 +970,9 @@ class NotificationManager {
   /// The external id this device should be subscribed as, `null` for nobody.
   String? get pushIntent => _pushIntent;
 
-  /// Whether a [logoutPush] is still storing what the sign-out leaves behind.
+  /// Whether a [logoutPush] is still storing what the sign-out leaves behind,
+  /// which is a part of it only. For [SignOutOptOut].
+  @internal
   bool get isSigningOut => _signOutsRunning > 0;
 
   /// Whether the device is known to carry [pushIntent].
@@ -1461,16 +1464,23 @@ class NotificationManager {
   /// One intent write. Never throws, or it would end [_intentWrites].
   Future<void> _writePushIntent(String? externalId, int resets) async {
     // The sign-out this belongs to, or one it overtook, may still be storing
-    // the opt-out it owes.
-    if (externalId == null) await _signOutOptOut.owing;
+    // the opt-out it owes. Its writes are bounded, its vault read is not.
+    if (externalId == null) {
+      await _signOutOptOut.owing.timeout(vaultWriteLimit, onTimeout: () {});
+    }
     if (resets != _resets || !Magic.bound('vault')) return;
 
     try {
-      if (externalId == null) {
-        await Vault.delete(pushIntentKey);
-      } else {
-        await Vault.put(pushIntentKey, externalId);
-      }
+      await boundedVaultWrite(
+        externalId == null
+            ? Vault.delete(pushIntentKey)
+            : Vault.put(pushIntentKey, externalId),
+        onLate: () {
+          if (resets != _resets || _pushIntent == externalId) return;
+
+          unawaited(_persistPushIntent(_pushIntent));
+        },
+      );
     } catch (e) {
       NotificationLog.error('Failed to persist the push intent: $e');
     }

@@ -1,11 +1,38 @@
 import 'dart:async';
 
 import 'package:magic/magic.dart';
+import 'package:meta/meta.dart';
 
 import '../drivers/push/push_driver.dart';
 import '../models/push_subscription.dart';
 import '../notification_manager.dart';
 import 'notification_log.dart';
+
+/// How long one vault write may hold up the ones after it.
+@internal
+const Duration vaultWriteLimit = Duration(seconds: 5);
+
+/// Waits for [write], and throws a [TimeoutException] past [vaultWriteLimit]:
+/// a write the platform never answers must not hold up the next person.
+/// [onLate] runs when it ends after that, over whatever was written since.
+@internal
+Future<void> boundedVaultWrite(
+  Future<void> write, {
+  required void Function() onLate,
+}) async {
+  try {
+    await write.timeout(vaultWriteLimit);
+  } on TimeoutException {
+    unawaited(
+      write.then(
+        (_) => onLate(),
+        onError: (Object e) =>
+            NotificationLog.error('A late vault write failed: $e'),
+      ),
+    );
+    rethrow;
+  }
+}
 
 /// How far the opt-out of a sign-out has come. Persisted by name.
 enum _SignOutOptOutState {
@@ -274,11 +301,12 @@ class SignOutOptOut {
     if (_isRetired) return false;
 
     try {
-      if (state == null) {
-        await Vault.delete(vaultKey);
-      } else {
-        await Vault.put(vaultKey, state.name);
-      }
+      await boundedVaultWrite(
+        state == null
+            ? Vault.delete(vaultKey)
+            : Vault.put(vaultKey, state.name),
+        onLate: () => _unsaved = _unsaved || _state != state,
+      );
       _known = true;
       _unsaved = _state != state;
 

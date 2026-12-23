@@ -118,6 +118,9 @@ class PushStateReporter {
   /// that it outlived its own.
   int _sessionsEnded = 0;
 
+  /// How often [reset] ran, so a request it cut off changes nothing after it.
+  int _resets = 0;
+
   /// The subscription id the last ACCEPTED report was written under.
   ///
   /// Held beside the memo rather than parsed out of it because it answers a
@@ -300,6 +303,7 @@ class PushStateReporter {
   /// reset, so a subscription left on its streams would turn the next test's
   /// reconcile into a report nothing there asked for.
   void reset() {
+    _resets++;
     _stopWatching();
     _stopWatchingDriver();
 
@@ -414,6 +418,7 @@ class PushStateReporter {
       (String? other) => other != person,
     );
 
+    final int resets = _resets;
     _reportsBegun++;
     final Object report = Object();
     _reportsInFlight[report] = person;
@@ -452,8 +457,14 @@ class PushStateReporter {
         return;
       }
 
+      if (resets != _resets) return;
+
       _reportedSubscriptionId = snapshot.subscriptionId;
-      if (!overlapsAnother && reporterChanges == _reporterChanges) {
+      // Without a subscription id the server cannot tell which rows of other
+      // people are this device's, so it keeps them.
+      if (snapshot.subscriptionId != null &&
+          !overlapsAnother &&
+          reporterChanges == _reporterChanges) {
         _holders
           ..clear()
           ..add(person);
@@ -494,6 +505,7 @@ class PushStateReporter {
     final int reportsBegun = _reportsBegun;
     final bool isAlone = _reportsInFlight.isEmpty;
     final _Session session = _session;
+    final int resets = _resets;
     bool isSent = false;
 
     try {
@@ -536,6 +548,8 @@ class PushStateReporter {
         return;
       }
 
+      if (resets != _resets) return;
+
       // 3. The server holds no row for this device any more, so neither half
       //    of the memo may claim it does: the next person reports from scratch.
       _dropMemo();
@@ -555,6 +569,7 @@ class PushStateReporter {
       final bool isLate = session != _session;
       if (isSent &&
           isLate &&
+          resets == _resets &&
           _lastReleaseSession != _session &&
           reportsBegun != _reportsBegun) {
         _dropMemo();

@@ -1197,6 +1197,26 @@ void main() {
       }
     });
 
+    test('one cut off by a reset repairs nothing after it', () async {
+      final _LateReleases network = _LateReleases();
+      Magic.app.setInstance('network', network);
+      useDriver();
+      await declareIdentity();
+      final Future<void> release = Notify.pushState.release();
+      await pumpEventQueue();
+
+      Notify.forgetDrivers();
+      useDriver();
+      signIn('u2');
+      Notify.pushState.watch();
+      await redeclare('user_u2');
+      network.held.single.complete();
+      await release;
+      await pumpEventQueue();
+
+      expect(network.taken, <String>['report', 'report', 'release']);
+    });
+
     test('one that ends after its own session registers nobody', () async {
       final _LateReleases network = _LateReleases();
       Magic.app.setInstance('network', network);

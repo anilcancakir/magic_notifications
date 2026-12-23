@@ -195,6 +195,14 @@ class _SlowVault extends MagicVaultService {
   /// When set, a write or a removal that is due throws while it says so.
   bool Function()? fails;
 
+  /// The key whose next write or removal hangs on [stuck].
+  String? stuckKey;
+  Completer<void>? stuck;
+
+  Future<void> _hangOn(String key) async {
+    if (key == stuckKey) await (stuck = Completer<void>()).future;
+  }
+
   /// Awaited before a write that is due is made.
   Future<void> Function()? onPut;
 
@@ -212,6 +220,7 @@ class _SlowVault extends MagicVaultService {
   @override
   Future<void> put(String key, String value) async {
     await _wait(putTurns);
+    await _hangOn(key);
     if (fails?.call() ?? false) throw MagicVaultException('locked');
     await onPut?.call();
     values[key] = value;
@@ -220,6 +229,7 @@ class _SlowVault extends MagicVaultService {
   @override
   Future<void> remove(String key) async {
     await _wait(removeTurns);
+    await _hangOn(key);
     if (fails?.call() ?? false) throw MagicVaultException('locked');
     values.remove(key);
   }
@@ -425,6 +435,32 @@ void main() {
         reportPath: Http.response(null, 500),
       });
       await signIn('u2');
+      expect(device.disabled, isFalse);
+      await signOut();
+
+      expect(device.disabled, isTrue);
+    });
+
+    test('covers that row after a report without a subscription id', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+
+      // The report made before the SDK is ready names no device, so the
+      // server takes it and keeps the row of `u1`. The next ones are refused.
+      launch();
+      driver.ready = false;
+      goOnline(online: true);
+      await signIn('u2');
+      expect(
+        (reports().single as Map<String, dynamic>)['subscription_id'],
+        isNull,
+      );
+      network = Http.fake(<String, MagicResponse>{
+        reportPath: Http.response(null, 500),
+      });
+      driver.becomeReady();
+      await pumpEventQueue();
       expect(device.disabled, isFalse);
       await signOut();
 
@@ -1372,12 +1408,73 @@ void main() {
           expect(
             server.owner == null ||
                 device.disabled ||
-                vault.values.containsKey(SignOutOptOut.vaultKey),
+                (fails && vault.values.containsKey(SignOutOptOut.vaultKey)),
             isTrue,
             reason: '$reason; the server sends to ${server.owner}',
           );
         }
       }
+    });
+
+    testWidgets('a write that never ends holds up nobody after it', (
+      WidgetTester tester,
+    ) async {
+      for (final String stuck in <String>[
+        NotificationManager.pushIntentKey,
+        SignOutOptOut.vaultKey,
+      ]) {
+        vault = _SlowVault()..getTurns = 0;
+        Magic.app.setInstance('vault', vault);
+        device = _Device();
+        goOnline(online: true);
+        launch();
+        holdSession('u1');
+        unawaited(Notify.initializePush('user_u1'));
+        await tester.pump(const Duration(seconds: 1));
+
+        // The sign-out hangs on the first write of [stuck], the sign-in after
+        // it finds a vault that works again.
+        vault.stuckKey = stuck;
+        unawaited(Notify.logoutPush());
+        await tester.pump(const Duration(seconds: 1));
+        vault.stuckKey = null;
+        holdSession('u2');
+        unawaited(Notify.initializePush('user_u2'));
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(device.externalId, 'user_u2', reason: stuck);
+        expect(device.disabled, isFalse, reason: stuck);
+        expect(
+          vault.values[NotificationManager.pushIntentKey],
+          'user_u2',
+          reason: stuck,
+        );
+        expect(Notify.manager.isSigningOut, isFalse, reason: stuck);
+      }
+    });
+
+    testWidgets('a write that ends after the wait does not have the last '
+        'word', (WidgetTester tester) async {
+      Config.set('notifications.push_state.release_path', null);
+      launch();
+      vault.stuckKey = NotificationManager.pushIntentKey;
+      holdSession('u1');
+      unawaited(Notify.initializePush('user_u1'));
+      await tester.pump(const Duration(seconds: 1));
+      final Completer<void> late = vault.stuck!;
+      vault.stuckKey = null;
+      unawaited(Notify.logoutPush());
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(seconds: 1));
+
+      late.complete();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(Notify.manager.pushIntent, isNull);
+      expect(vault.values[NotificationManager.pushIntentKey], isNull);
     });
 
     test('a login after the release of a guest is declared', () async {
