@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-23
+
 ### Fixed
 
 - **A device that signed out while the release could not reach the server takes no push once it is online again.** The server kept the registration and went on sending to the subscription id, which `logout()` does not detach. `Notify.logoutPush()` now also calls the driver's `optOut()` when a session ends and `Notify.pushState.release()` was not accepted for it (no network, a refusal, or a session that ended without one). The next sign-in calls `optIn()` again, and only for an opt-out this package made: the reason is stored in the vault under `magic_notifications.sign_out_opt_out` before the opt-out, survives a restart, and a person who switched push off stays off. A reason that cannot be stored means no opt-out. OneSignal's `optIn()` can raise the permission prompt, so it is called only with the permission `authorized` and waits for it otherwise, which on iOS leaves a provisional device without push until the permission is granted in full. Neither call holds up a sign-out. An app without both `push_state` paths behaves as before. (`lib/src/support/sign_out_opt_out.dart`, `lib/src/notification_manager.dart`, `test/support/sign_out_opt_out_test.dart`) (#84)
