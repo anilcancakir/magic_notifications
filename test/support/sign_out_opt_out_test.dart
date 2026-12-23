@@ -1477,6 +1477,40 @@ void main() {
       expect(vault.values[NotificationManager.pushIntentKey], isNull);
     });
 
+    testWidgets('a removal that ends late does not take the reason stored '
+        'since', (WidgetTester tester) async {
+      Future<void> pass([int seconds = 1]) async {
+        await tester.pump(Duration(seconds: seconds));
+        await tester.pump(const Duration(seconds: 1));
+      }
+
+      launch();
+      holdSession('u1');
+      unawaited(Notify.initializePush('user_u1'));
+      await pass();
+      unawaited(Notify.logoutPush());
+      await pass();
+      expect(vault.values[SignOutOptOut.vaultKey], 'applied');
+
+      // The sign-in opts in again, and the removal of the reason hangs.
+      vault.stuckKey = SignOutOptOut.vaultKey;
+      unawaited(Notify.initializePush('user_u1'));
+      await pass();
+      final Completer<void> late = vault.stuck!;
+      vault.stuckKey = null;
+      expect(device.disabled, isFalse);
+      await pass(6);
+
+      unawaited(Notify.logoutPush());
+      await pass();
+      expect(device.disabled, isTrue);
+      expect(vault.values[SignOutOptOut.vaultKey], 'applied');
+
+      late.complete();
+      await pass();
+      expect(vault.values[SignOutOptOut.vaultKey], 'applied');
+    });
+
     test('a login after the release of a guest is declared', () async {
       // Nobody was declared, and the vault has not been read in this launch.
       final Future<void> release = Notify.logoutPush();

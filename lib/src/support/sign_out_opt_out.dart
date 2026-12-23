@@ -305,7 +305,11 @@ class SignOutOptOut {
         state == null
             ? Vault.delete(vaultKey)
             : Vault.put(vaultKey, state.name),
-        onLate: () => _unsaved = _unsaved || _state != state,
+        onLate: () {
+          if (_isRetired || _state == state) return;
+
+          unawaited(_persist());
+        },
       );
       _known = true;
       _unsaved = _state != state;
