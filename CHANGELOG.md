@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`Notify.unreadCount()` reads the count `magic-starter-laravel` answers.** That backend wraps it as `{"data": {"count": n}}`, which read as `0`. The top-level `count` still decides, and `data.count` is read when it is absent. (`lib/src/notification_manager.dart`, `test/notification_manager_database_test.dart`, `README.md`, `doc/basics/laravel-backend-setup.md`, `doc/basics/preferences.md`, `skills/magic-notifications/SKILL.md`)
+- **`markAsRead` and `deleteNotification` encode the id in the request path.** A `/`, `?` or `#` in an id reached another endpoint. (`lib/src/notification_manager.dart`, `test/notification_manager_database_test.dart`) (#89)
+
 ## [1.3.1] - 2026-12-23
 
 ### Fixed

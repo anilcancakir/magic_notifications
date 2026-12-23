@@ -203,7 +203,7 @@ The preferences screen needs two endpoints from the backend:
 | `GET` | `/notification-preferences` | The type by channel matrix for the signed-in user |
 | `PUT` | `/notification-preferences` | Change one cell, or a batch of them |
 
-`magic-starter-laravel` implements both. It differs from the contract only on the inbox: its `unread-count` shape does not match what the client reads, and a backend written to the contract is not affected. See [Laravel Backend Setup](./laravel-backend-setup.md#overview).
+`magic-starter-laravel` implements both, and the inbox endpoints with them. See [Laravel Backend Setup](./laravel-backend-setup.md#overview).
 
 ### GET /notification-preferences Response
 

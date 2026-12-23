@@ -42,7 +42,7 @@ Requires Dart >=3.13, Flutter >=3.47 and `magic` ^1.3.0. `plugin:install` regist
 
 1. `fetchNotifications()` logs a failure and keeps the held list; `fetchPaginatedNotifications` throws `NotificationException` (`NOTIFICATIONS_FETCH_FAILED`, `NOTIFICATIONS_DECODE_FAILED`), so an empty page always means an empty inbox. `unreadCount()` returns `0` on any failure.
 2. A row decodes only when `data` carries string `title` and `body`; one bad row fails the whole list.
-3. The client sends `page` and `per_page` and reads `meta.current_page`, `last_page`, `per_page` and `total`. `unread-count` must answer `{"count": n}` at the top level: a `{"data": {"count": n}}` wrapper reads as `0`.
+3. The client sends `page` and `per_page` and reads `meta.current_page`, `last_page`, `per_page` and `total`. `unread-count` answers `{"count": n}`; `{"data": {"count": n}}` is read too, and any other shape reads as `0`.
 4. `markAsRead` and `markAllAsRead` change the held list first and refetch when the request throws. Magic's `Http` returns an error status as a `MagicResponse` instead of throwing, so an HTTP failure is not rolled back. `deleteNotification` restores the row and rethrows; a caller wanting silence adds a `catch`.
 5. Signing out clears the held list. Call `Notify.logoutPush()` on sign-out and `Notify.initializePush` after sign-in, or the next person sees the previous person's rows.
 

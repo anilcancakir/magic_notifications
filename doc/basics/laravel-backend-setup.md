@@ -20,7 +20,7 @@ The backend contract Magic Notifications reads from, and a worked Laravel implem
 <a name="overview"></a>
 ## Overview
 
-Magic Notifications works with any backend that serves the REST endpoints listed under [API Contract Reference](#api-contract). This guide builds that backend on **Laravel's built-in notification system**, which is the natural fit. The `magic-starter-laravel` package implements the contract except for one point: its `unread-count` answers `{"data": {"count": n}}` where the client reads a top-level `count` (so `Notify.unreadCount()` returns `0` against it). A backend written to this page is not affected. Use this page when you hand-roll the backend or want to see what that package does.
+Magic Notifications works with any backend that serves the REST endpoints listed under [API Contract Reference](#api-contract). This guide builds that backend on **Laravel's built-in notification system**, which is the natural fit. The `magic-starter-laravel` package implements the contract; its `unread-count` wraps the number as `{"data": {"count": n}}`, which the client reads too. Use this page when you hand-roll the backend or want to see what that package does.
 
 > [!NOTE]
 > This guide covers the Laravel side. For the Flutter client, see [Installation](../getting-started/installation.md) and [Configuration](../getting-started/configuration.md). Laravel's own `php artisan` commands appear below because they are Laravel's.
@@ -738,7 +738,7 @@ test('lists user notifications', function () {
 
 | Mistake | Fix |
 | :--- | :--- |
-| Wrapping the unread count as `{"data": {"count": 5}}` | The client reads `count` from the top level and shows `0` otherwise. Return `{"count": 5}`. |
+| Answering the unread count under another key | The client reads `count`, then `data.count`, and returns `0` otherwise. Return `{"count": 5}`. |
 | Reading the page size from another key than `per_page` | The client sends `page` and `per_page`. Read `per_page`, or the list always uses your default. |
 | Answering `GET /notification-preferences` with flat `push_enabled` toggles | The screen expects the type by channel matrix with `enabled` and `locked` per cell. The flat shape belongs to `NotificationPreference`, which the package never fetches. |
 | A `toArray()` without `title` or `body` | `DatabaseNotification.fromMap` casts both to `String`, so such a row fails to decode and the fetch that returns it fails. |
