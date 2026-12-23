@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-24
+
 ### Fixed
 
 - **A device report that reaches the server after the next person's no longer leaves the earlier person registered.** `Notify.pushState` reports the device again when a report ends in a later session than it was sent in, also when its answer was lost, unless that session has asked for its release. A late release already did this. A report still being prepared when a release is asked for is no longer sent after it. (`lib/src/support/push_state_reporter.dart`, `test/support/push_state_reporter_test.dart`) (#91)
