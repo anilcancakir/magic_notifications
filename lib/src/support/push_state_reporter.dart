@@ -77,12 +77,13 @@ class PushStateReporter {
   /// and the server would have no row for the person now holding the phone.
   String? _lastReportedState;
 
-  /// The access token [_lastReportedState] was reported with.
+  /// The hash of the access token [_lastReportedState] was reported with, so
+  /// the token itself is not held here past its session.
   ///
   /// A server that ties a registration to the token loses it when the token is
   /// replaced, so the memo only holds while the token does. Compared when a
   /// report is due rather than watched: nothing announces a refreshed token.
-  String? _lastReportedToken;
+  int? _lastReportedToken;
 
   /// Whether the server is known to hold no registration of this device.
   ///
@@ -238,6 +239,7 @@ class PushStateReporter {
   /// subscription id stays: it names this device's own row.
   void forget() {
     _lastReportedState = null;
+    _lastReportedToken = null;
     _releasedSubscriptionId = null;
   }
 
@@ -311,7 +313,7 @@ class PushStateReporter {
           '|${snapshot.externalId ?? ''}'
           '|${snapshot.subscriptionId ?? ''}';
 
-      final String? token = await Auth.getToken();
+      final int? token = await _tokenHash();
       if (state == _lastReportedState && token == _lastReportedToken) return;
 
       // Before the answer: a report the server took and whose answer was lost
@@ -339,6 +341,19 @@ class PushStateReporter {
       // Logged and left: the memo is untouched, so the next lifecycle event
       // reports again rather than this device going quiet.
       NotificationLog.error('Push delivery report failed: $error');
+    }
+  }
+
+  /// The hash of the access token in use, or of the last one reported with
+  /// when it cannot be read: a vault that is locked says nothing about the
+  /// token having changed, and must not hold up a report.
+  Future<int?> _tokenHash() async {
+    try {
+      return (await Auth.getToken())?.hashCode;
+    } catch (error) {
+      NotificationLog.error('Push state could not read the token: $error');
+
+      return _lastReportedToken;
     }
   }
 
@@ -382,6 +397,7 @@ class PushStateReporter {
       // 3. The server holds no row for this device any more, so neither half
       //    of the memo may claim it does: the next person reports from scratch.
       _lastReportedState = null;
+      _lastReportedToken = null;
       _reportedSubscriptionId = null;
       _releasedSubscriptionId = subscriptionId;
       _isReleased = true;
@@ -408,6 +424,21 @@ class PushStateReporter {
     unawaited(_report());
   }
 
+  /// Reports a change the driver announced, while the device is the signed-in
+  /// person's.
+  ///
+  /// Detaching the device at sign-out is such a change, and it is announced
+  /// while the session still stands: a report then would register the device
+  /// that was just released.
+  void _reportDriverChange() {
+    if (!Auth.check()) return;
+
+    final String? expected = _currentExternalId();
+    if (expected == null || _manager.pushIntent != expected) return;
+
+    unawaited(_report());
+  }
+
   /// Forgets the memo when a session ends, on every sign-out path.
   void _forgetOnLogout(MagicEvent event) {
     if (event is AuthLogout) forget();
@@ -427,12 +458,12 @@ class PushStateReporter {
     _watchedDriver = driver;
 
     _identityChanges = driver.onIdentityChanged.listen(
-      (PushIdentityChange _) => unawaited(_report()),
+      (PushIdentityChange _) => _reportDriverChange(),
       onError: (Object error) =>
           NotificationLog.error('Push identity stream failed: $error'),
     );
     _permissionChanges = driver.onPermissionChanged.listen(
-      (PushPermissionState _) => unawaited(_report()),
+      (PushPermissionState _) => _reportDriverChange(),
       onError: (Object error) =>
           NotificationLog.error('Push permission stream failed: $error'),
     );

@@ -7,6 +7,7 @@ import 'package:onesignal_flutter/onesignal_flutter.dart';
 
 import '../../exceptions/notification_exception.dart';
 import '../../models/push_subscription.dart';
+import '../../support/notification_log.dart';
 import 'push_driver.dart';
 
 /// OneSignal push notification driver for mobile platforms (iOS/Android).
@@ -124,8 +125,18 @@ class OneSignalDriver extends PushDriver {
       );
     }
 
-    // Initialize OneSignal
-    OneSignal.initialize(appId);
+    // Not awaited: the provider awaits this method before the app starts. The
+    // future ends when the SDK has read its first state (opt-in, permission,
+    // subscription id) into the cache the getters answer from, which no
+    // observer reports.
+    unawaited(
+      OneSignal.initialize(appId).then(
+        (_) => _announceFirstState(),
+        onError: (Object error) => NotificationLog.error(
+          'OneSignal did not read its first state: $error',
+        ),
+      ),
+    );
 
     // Setup notification handlers
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
@@ -170,6 +181,18 @@ class OneSignalDriver extends PushDriver {
     });
 
     _initialized = true;
+  }
+
+  /// Tells listeners that the SDK's state is now real.
+  void _announceFirstState() {
+    if (_identityController.isClosed) return;
+
+    _identityController.add(
+      PushIdentityChange(
+        subscriptionId: OneSignal.User.pushSubscription.id,
+        optedIn: isOptedIn,
+      ),
+    );
   }
 
   /// Decides what happens to a push that arrived while the app is foregrounded.

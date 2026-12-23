@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:magic/magic.dart';
 import 'package:magic_notifications/magic_notifications.dart';
@@ -125,6 +126,35 @@ class _User extends Model with Authenticatable {
 
   @override
   List<String> get fillable => <String>['id'];
+}
+
+/// A guard whose token store does not answer.
+class _LockedAuth extends FakeAuthManager {
+  _LockedAuth(Authenticatable user) : super(user: user);
+
+  @override
+  Guard guard([String? name]) => _LockedGuard(super.guard(name));
+}
+
+class _LockedGuard implements Guard {
+  _LockedGuard(this._inner);
+
+  final Guard _inner;
+
+  @override
+  Future<String?> getToken() async => throw MagicVaultException('locked');
+
+  @override
+  bool check() => _inner.check();
+
+  @override
+  dynamic id() => _inner.id();
+
+  @override
+  ValueNotifier<int> get stateNotifier => _inner.stateNotifier;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -481,6 +511,36 @@ void main() {
       );
     });
 
+    test('a token that cannot be read does not hold up a report', () async {
+      final FakeNetworkDriver network = Http.fake();
+      useDriver();
+      Magic.app.setInstance('auth', _LockedAuth(makeUser('u1')));
+      Notify.pushState.watch();
+
+      await redeclare('user_u1');
+      await redeclare('user_u1');
+
+      expect(reports(network), hasLength(1));
+    });
+
+    test('a device detached at sign-out does not report itself', () async {
+      // The SDK announces the logout while the session still stands, and a
+      // report there would register the device that was just released.
+      final FakeNetworkDriver network = Http.fake();
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+
+      await Notify.pushState.release();
+      await Notify.logoutPush();
+      driver
+        ..changeSubscription('sub-next')
+        ..changePermission(PushPermissionState.denied);
+      await pumpEventQueue();
+
+      expect(Auth.check(), isTrue);
+      expect(reports(network), hasLength(1));
+    });
+
     test('forget() lets an identical state be reported again', () async {
       final FakeNetworkDriver network = Http.fake();
       useDriver();
@@ -562,9 +622,7 @@ void main() {
     test('a driver attached after the watch is armed reports a revoked '
         'permission', () async {
       final FakeNetworkDriver network = Http.fake();
-      signIn('u1');
-      Notify.pushState.watch();
-      await pumpEventQueue();
+      await declareIdentity();
 
       final _ReportingPushDriver driver = useDriver();
       await pumpEventQueue();
@@ -601,7 +659,7 @@ void main() {
         final FakeNetworkDriver network = Http.fake();
         signIn('u1');
         final _ReportingPushDriver driver = useDriver();
-        await pumpEventQueue();
+        await redeclare('user_u1');
 
         Notify.pushState.watch();
         driver.changePermission(PushPermissionState.denied);

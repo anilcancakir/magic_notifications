@@ -47,7 +47,7 @@ final PushDriver? driver = Notify.manager.pushDriverOrNull; // null when push is
 | `onNotificationReceived` | Broadcast stream; a push arrived while the app was in the foreground |
 | `onNotificationClicked` | Broadcast stream; the person tapped a notification |
 | `onPermissionChanged` | Broadcast stream; the OS permission state moved |
-| `onIdentityChanged` | Broadcast stream of `PushIdentityChange`; the SDK reports that the user or subscription changed underneath the app. The only trustworthy confirmation that a `login` or `logout` landed. |
+| `onIdentityChanged` | Broadcast stream of `PushIdentityChange`; the SDK reports that the user or subscription changed underneath the app. The only trustworthy confirmation that a `login` or `logout` landed. A driver whose SDK reads its state after `initialize` returned also announces the first one here, as the OneSignal mobile driver does. |
 | `subjectGuard` / `mayDisplay(data)` | Set by the manager. A push that arrives while the app is in the foreground and whose `subject` names somebody other than the signed-in identity is neither drawn nor republished: the drivers apply the guard in their foreground-display listener. In the background or with the app closed that listener does not run and the OS draws the notification with no client code involved, so the guard cannot stop it; only the server can, by no longer addressing a subscription that belongs to a previous person. |
 | `reachability()` | Whether push can reach this device right now (below). Implemented once in the base class. |
 

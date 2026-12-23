@@ -122,12 +122,16 @@ A release needs the network. When none was accepted for the session that ends, t
 | Situation | What happens |
 | :--- | :--- |
 | The release was accepted, or the endpoints are not configured | No opt-out. |
-| The release failed, was refused or was never made | The driver's `optOut()` runs behind the sign-out. An opt-out that throws is logged, and made again when the app next reconciles signed out. |
+| The release failed, was refused or was never made | The driver's `optOut()` runs behind the sign-out. One that throws, or that a kill cut short, is made again when the app next reconciles signed out. |
+| The vault cannot store why the device is opted out, or the app binds none | No opt-out, because no later launch could reverse it. It is tried again at the next reconcile. |
 | Anybody signs in on the device afterwards, in this launch or a later one | The driver's `optIn()` runs once the device carries them. |
-| The permission is not `authorized` at that sign-in | No `optIn()` yet, because OneSignal's raises a permission dialog there. It runs once the permission is granted. |
+| The permission is not `authorized` at that sign-in | No `optIn()` yet, because OneSignal's raises a permission dialog there. It runs once the permission is granted, through `Notify.requestPushPermission()` or in the system settings (at the next reconcile, when the SDK reports no change). |
+| The device holds a provisional permission (iOS) | It is opted out like any other, and gets no push again until the permission is granted in full. |
 | The person had opted out themselves | Nothing is changed, at the sign-out or at the next sign-in. |
 
 The SDK tells OneSignal about the opt-out when it has a connection, so a push sent before that can still arrive.
+
+Two edges remain. With the permission granted and every alert style switched off in the iOS settings, OneSignal's `optIn()` can still show its open-settings dialog. And a person who switches push off while an opt-in is waiting for the permission changes nothing the SDK reports, so the opt-in still runs once the permission is granted.
 
 `isConfigured` is `true` only when both `notifications.push_state.report_path` and `release_path` are set. With only one of them, `watch()` logs an error and stays off. Nothing starts `watch()` for you, the provider included: an app that sets both paths and never calls it reports nothing.
 

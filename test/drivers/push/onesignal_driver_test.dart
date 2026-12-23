@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:magic/magic.dart' show Config, MagicPlatform;
@@ -98,6 +100,49 @@ void main() {
         expect(calls, isEmpty);
       });
     });
+
+    test(
+      'initialize() announces the first state once the SDK read it',
+      () async {
+        final Completer<bool> optedIn = Completer<bool>();
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        for (final String name in <String>[
+          'OneSignal',
+          'OneSignal#user',
+          'OneSignal#pushsubscription',
+          'OneSignal#notifications',
+          'OneSignal#inappmessages',
+        ]) {
+          final channel = MethodChannel(name);
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            return switch (call.method) {
+              'OneSignal#pushSubscriptionOptedIn' => optedIn.future,
+              'OneSignal#pushSubscriptionId' => 'sub-1',
+              'OneSignal#permission' => true,
+              _ => null,
+            };
+          });
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        }
+
+        final driver = OneSignalDriver(isIOS: true);
+        addTearDown(driver.dispose);
+        final changes = <PushIdentityChange>[];
+        driver.onIdentityChanged.listen(changes.add);
+
+        // Not held up by the read: the app is still starting.
+        await driver.initialize({'app_id': 'test-app-id'});
+        await pumpEventQueue();
+        expect(changes, isEmpty);
+        expect(driver.isOptedIn, isFalse);
+
+        optedIn.complete(true);
+        await pumpEventQueue();
+        expect(changes.single.optedIn, isTrue);
+        expect(changes.single.subscriptionId, 'sub-1');
+      },
+    );
 
     // The mobile driver talks to the static OneSignal SDK directly and has no
     // seam a VM test can substitute, so everything below covers the guard

@@ -36,11 +36,24 @@ class _SwitchingPushDriver extends PushDriver {
   /// When set, `optOut` throws it.
   Object? optOutError;
 
+  /// Whether `optOut` reaches the device, also when it throws.
+  bool optOutTakesEffect = true;
+
   /// When set, `optIn` throws it.
   Object? optInError;
 
-  /// Whether the SDK came up.
+  /// When set, reading `isOptedIn` throws it.
+  Object? readError;
+
+  /// Whether the SDK has read its first state. Until then it answers the way
+  /// OneSignal's cache does: not opted in, and no permission.
   bool ready = true;
+
+  /// Reads the first state, and announces it the way the mobile driver does.
+  void becomeReady() {
+    ready = true;
+    _announce();
+  }
 
   final StreamController<PushPermissionState> _permissions =
       StreamController<PushPermissionState>.broadcast();
@@ -63,17 +76,21 @@ class _SwitchingPushDriver extends PushDriver {
   bool get isSupported => true;
 
   @override
-  bool get isInitialized => ready;
+  bool get isInitialized => true;
 
   @override
-  bool get isOptedIn =>
-      ready &&
-      !device.disabled &&
-      (device.permission == PushPermissionState.authorized ||
-          device.permission == PushPermissionState.provisional);
+  bool get isOptedIn {
+    if (readError case final Object error) throw error;
+
+    return ready &&
+        !device.disabled &&
+        (device.permission == PushPermissionState.authorized ||
+            device.permission == PushPermissionState.provisional);
+  }
 
   @override
-  Future<PushPermissionState> permissionState() async => device.permission;
+  Future<PushPermissionState> permissionState() async =>
+      ready ? device.permission : PushPermissionState.notDetermined;
 
   @override
   Future<void> initialize(Map<String, dynamic> config) async {}
@@ -91,7 +108,13 @@ class _SwitchingPushDriver extends PushDriver {
   Future<String?> currentSubscriptionId() async => 'sub-phone';
 
   @override
-  Future<bool> requestPermission() async => true;
+  Future<bool> requestPermission() async {
+    // A provisional device granted in full: OneSignal's observer carries a
+    // bool that was already true, so nothing is announced.
+    device.permission = PushPermissionState.authorized;
+
+    return true;
+  }
 
   @override
   Future<void> optIn() async {
@@ -105,9 +128,9 @@ class _SwitchingPushDriver extends PushDriver {
   Future<void> optOut() async {
     switches.add('optOut');
     await optOutGate?.future;
+    if (optOutTakesEffect) device.disabled = true;
     if (optOutError case final Object error) throw error;
-    device.disabled = true;
-    _announce();
+    if (optOutTakesEffect) _announce();
   }
 
   @override
@@ -129,6 +152,36 @@ class _SwitchingPushDriver extends PushDriver {
 
   @override
   Stream<PushIdentityChange> get onIdentityChanged => _identities.stream;
+}
+
+/// A vault whose reads and writes fail while a test says so.
+class _FailingVault extends MagicVaultService {
+  _FailingVault() : super.forTesting();
+
+  final Map<String, String> values = <String, String>{};
+
+  bool failGet = false;
+  bool failPut = false;
+  bool failRemove = false;
+
+  @override
+  Future<String?> get(String key) async {
+    if (failGet) throw MagicVaultException('locked');
+
+    return values[key];
+  }
+
+  @override
+  Future<void> put(String key, String value) async {
+    if (failPut) throw MagicVaultException('locked');
+    values[key] = value;
+  }
+
+  @override
+  Future<void> remove(String key) async {
+    if (failRemove) throw MagicVaultException('locked');
+    values.remove(key);
+  }
 }
 
 class _User extends Model with Authenticatable {
@@ -189,6 +242,13 @@ void main() {
     Config.set('notifications.push_state.report_path', null);
     Config.set('notifications.push_state.release_path', null);
   });
+
+  _FailingVault useFailingVault() {
+    final _FailingVault vault = _FailingVault();
+    Magic.app.setInstance('vault', vault);
+
+    return vault;
+  }
 
   Future<void> signIn(String id) async {
     Auth.fake(
@@ -319,6 +379,78 @@ void main() {
       await pumpEventQueue();
 
       expect(driver.switches, <String>['optOut']);
+    });
+
+    test('an SDK ready after the launch pass is opted out then', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      driver.ready = false;
+      await signOut();
+
+      launch();
+      driver.ready = false;
+      await Notify.manager.reconcilePushIdentity();
+      await pumpEventQueue();
+      expect(driver.switches, isEmpty);
+
+      driver.becomeReady();
+      await pumpEventQueue();
+      expect(driver.switches, <String>['optOut']);
+    });
+
+    test('an SDK ready after a restored sign-in is opted in then', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+
+      goOnline(online: true);
+      launch();
+      driver.ready = false;
+      await signIn('u1');
+      expect(driver.switches, isEmpty);
+
+      driver.becomeReady();
+      await pumpEventQueue();
+      expect(driver.switches, <String>['optIn']);
+      expect(device.disabled, isFalse);
+    });
+
+    test('a kill between the stored reason and the opt-out is made '
+        'good', () async {
+      await Vault.put(SignOutOptOut.vaultKey, 'applied');
+      launch();
+      driver.ready = false;
+      await Notify.manager.reconcilePushIdentity();
+
+      driver.becomeReady();
+      await pumpEventQueue();
+
+      expect(driver.switches, <String>['optOut']);
+      expect(device.disabled, isTrue);
+      await signIn('u1');
+      expect(device.disabled, isFalse);
+    });
+
+    test('the reason is stored before the identity is dropped', () async {
+      final FakeVaultService vault = Vault.fake();
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+
+      final List<VaultOperation> operations = vault.recorded;
+      expect(
+        operations.indexWhere(
+          (VaultOperation o) =>
+              o.operation == 'put' && o.key == SignOutOptOut.vaultKey,
+        ),
+        lessThan(
+          operations.indexWhere(
+            (VaultOperation o) =>
+                o.operation == 'remove' &&
+                o.key == NotificationManager.pushIntentKey,
+          ),
+        ),
+      );
     });
 
     test('a permission granted while signed out does not wake it', () async {
@@ -452,7 +584,7 @@ void main() {
       expect(driver.switches, <String>['optOut', 'optIn']);
     });
 
-    test('for a provisional permission either', () async {
+    test('for a provisional permission, until it is granted in full', () async {
       // iOS asks for the full permission when it is requested over a
       // provisional one, and the SDK's `optIn()` requests it.
       device.permission = PushPermissionState.provisional;
@@ -462,8 +594,13 @@ void main() {
       goOnline(online: true);
 
       await signIn('u1');
-
       expect(driver.switches, <String>['optOut']);
+
+      // No permission event follows this grant.
+      await Notify.requestPushPermission();
+      await pumpEventQueue();
+      expect(driver.switches, <String>['optOut', 'optIn']);
+      expect(device.disabled, isFalse);
     });
 
     test('and a failed one is made again at the next pass', () async {
@@ -496,17 +633,49 @@ void main() {
       expect(device.externalId, isNull);
     });
 
-    test('that throws, and the next sign-in has nothing to undo', () async {
+    test('that throws without effect, and is made again', () async {
       await signIn('u1');
       goOnline(online: false);
-      driver.optOutError = UnsupportedError('no opt-out here');
+      driver
+        ..optOutError = UnsupportedError('no opt-out here')
+        ..optOutTakesEffect = false;
+
+      await signOut();
+      expect(driver.switches, <String>['optOut']);
+      expect(Notify.manager.isPushIdentityConverged, isTrue);
+
+      driver
+        ..optOutError = null
+        ..optOutTakesEffect = true;
+      await Notify.manager.reconcilePushIdentity();
+      await pumpEventQueue();
+      expect(driver.switches, <String>['optOut', 'optOut']);
+    });
+
+    test('that took effect and then throws, and is given back', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      driver.optOutError = StateError('lost the answer');
 
       await signOut();
       goOnline(online: true);
       await signIn('u1');
 
+      expect(driver.switches, <String>['optOut', 'optIn']);
+      expect(device.disabled, isFalse);
+    });
+
+    test('of a driver that cannot be read, and tries again later', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      driver.readError = StateError('no answer');
+      await signOut();
+      expect(driver.switches, isEmpty);
+
+      driver.readError = null;
+      await Notify.manager.reconcilePushIdentity();
+      await pumpEventQueue();
       expect(driver.switches, <String>['optOut']);
-      expect(Notify.manager.isPushIdentityConverged, isTrue);
     });
 
     test('of a build with no driver', () async {
@@ -518,18 +687,65 @@ void main() {
 
       expect(Notify.manager.pushIntent, isNull);
     });
+  });
 
-    test('nor on a vault that fails', () async {
-      final FakeVaultService vault = Vault.fake();
+  group('a vault that fails', () {
+    test('to store the reason leaves the device opted in', () async {
+      // Opted out with nothing to say why, no later launch would opt it in.
+      final _FailingVault vault = useFailingVault();
       await signIn('u1');
       goOnline(online: false);
-      vault
-        ..throwOnPut()
-        ..throwOnRemove();
+      vault.failPut = true;
 
       await signOut();
+      expect(driver.switches, isEmpty);
+      expect(Auth.check(), isFalse);
 
+      vault.failPut = false;
+      await Notify.manager.reconcilePushIdentity();
+      await pumpEventQueue();
       expect(driver.switches, <String>['optOut']);
+    });
+
+    test('to read keeps the reason an earlier launch stored', () async {
+      final _FailingVault vault = useFailingVault();
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+
+      launch();
+      vault.failGet = true;
+      await signIn('u2');
+      await signOut();
+      expect(driver.switches, isEmpty);
+      expect(vault.values[SignOutOptOut.vaultKey], 'applied');
+
+      vault.failGet = false;
+      goOnline(online: true);
+      await signIn('u2');
+      expect(driver.switches, <String>['optIn']);
+      expect(device.disabled, isFalse);
+    });
+
+    test('to drop the reason drops it at the next event', () async {
+      final _FailingVault vault = useFailingVault();
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+      goOnline(online: true);
+      vault.failRemove = true;
+      await signIn('u1');
+      expect(driver.switches, <String>['optOut', 'optIn']);
+
+      // The person's own opt-out, which the next launch must not undo.
+      vault.failRemove = false;
+      await driver.optOut();
+      await pumpEventQueue();
+      launch();
+      await signIn('u1');
+
+      expect(driver.switches, isEmpty);
+      expect(device.disabled, isTrue);
     });
   });
 

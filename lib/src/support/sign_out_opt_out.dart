@@ -9,10 +9,11 @@ import 'notification_log.dart';
 
 /// How far the opt-out of a sign-out has come. Persisted by name.
 enum _SignOutOptOutState {
-  /// The sign-out needs one, and the device still takes a push once opted in.
+  /// The sign-out needs one, and `optOut()` has not been called.
   owed,
 
-  /// This package opted the device out, so the next sign-in opts it in.
+  /// This package opted the device out, or was about to, so the next sign-in
+  /// opts it in.
   applied,
 }
 
@@ -25,10 +26,15 @@ enum _SignOutOptOutState {
 /// REASON: only an opt-out it made itself is ever reversed, so a person who
 /// switched push off stays off whoever signs in next. The reason is in the
 /// vault, beside the push intent, because the next sign-in is usually a later
-/// launch.
+/// launch. Without a stored reason there is no opt-out: nothing would ever
+/// reverse it, and a device silent for good is worse than one push too many.
 ///
-/// Nothing here is awaited by a sign-out or a sign-in except the one vault
-/// write in [owe]; the driver calls run behind them, one at a time.
+/// One choice cannot be seen: a person switching push off while it is already
+/// off, on a device whose opt-in still waits for the permission. The SDK
+/// reports no change there, and the opt-in follows once permission is given.
+///
+/// Nothing here is awaited by a sign-out or a sign-in except the vault in
+/// [owe]; the driver calls run behind them, one at a time.
 class SignOutOptOut {
   /// Creates one reading the driver and the intent through [_manager].
   SignOutOptOut(this._manager);
@@ -40,8 +46,17 @@ class SignOutOptOut {
 
   _SignOutOptOutState? _state;
 
-  /// The one vault read, shared by whoever needs [_state] first.
-  late final Future<void> _loaded = _load();
+  /// Whether [_state] accounts for what the vault holds. A read that failed is
+  /// made again, and until one answers nothing overwrites a stored `applied`
+  /// but another `applied`.
+  bool _known = false;
+
+  /// The vault read in the air, shared by whoever needs [_state].
+  Future<void>? _loading;
+
+  /// Whether the vault still holds an older state than [_state], because a
+  /// write failed. Written again at the next [settle].
+  bool _unsaved = false;
 
   /// The driver calls so far, so an opt-in never overtakes the opt-out before
   /// it.
@@ -49,14 +64,15 @@ class SignOutOptOut {
 
   /// Whether the SDK has reported the opt-out this package made.
   ///
-  /// Until it has, a report of an opted-in device can be one that was already
-  /// on its way, and says nothing about what the person wants.
+  /// Until it has, an opted-in device is one the opt-out has not reached: the
+  /// app was killed before the call, the call failed, or the report was
+  /// already on its way. After it, somebody switched the device back on.
   bool _confirmed = false;
 
-  /// Records that the session which just ended left the server's registration
-  /// behind. [settle] acts on it.
+  /// Records that the session now ending leaves the server's registration
+  /// behind. [settle] acts on it once nobody is signed in.
   Future<void> owe() async {
-    await _loaded;
+    await _load();
     if (_state != null) return;
 
     _state = _SignOutOptOutState.owed;
@@ -66,69 +82,80 @@ class SignOutOptOut {
   /// Brings the subscription in line with the manager's current intent.
   ///
   /// Never throws. A pass that finds the device not ready (no driver, an SDK
-  /// still starting, a permission not granted) leaves the state for the next
-  /// one, which the next identity pass or device event brings.
+  /// still reading its first state, a permission not granted) leaves the state
+  /// for the next one, which the next identity pass or device event brings.
   Future<void> settle() => _queue = _queue.then((_) => _settle());
 
-  /// Hears the opt-in state the SDK reports.
+  /// Hears the opt-in state the SDK reports, the first one it reads included.
   void onOptedInReported(bool optedIn) {
-    switch (_state) {
-      case null:
-        return;
-      case _SignOutOptOutState.owed:
-        if (optedIn) unawaited(settle());
-      case _SignOutOptOutState.applied:
-        if (!optedIn) {
-          _confirmed = true;
-        } else if (_confirmed) {
-          // Switched back on by somebody else, so the opt-out is over and a
-          // later one is the person's own.
-          _state = null;
-          unawaited(_persist());
-        }
+    if (_state == _SignOutOptOutState.applied) {
+      if (!optedIn) {
+        _confirmed = true;
+      } else if (_confirmed) {
+        // Switched back on by somebody else, so the opt-out is over and a
+        // later one is the person's own.
+        _state = null;
+        _unsaved = true;
+      }
     }
+
+    unawaited(settle());
   }
 
+  /// Caught here, whatever threw: an error left in [_queue] would skip every
+  /// later pass of this process.
   Future<void> _settle() async {
-    await _loaded;
-    if (_state == null) return;
+    try {
+      await _load();
+      if (_unsaved) await _persist();
+      if (_state == null) return;
 
-    // Read here and not by the caller: a sign-in can follow a sign-out while
-    // this waits in the queue, and only the latest intent counts.
-    if (_manager.pushIntent == null) {
-      await _optOut();
-    } else {
-      await _optIn();
+      // Read here and not by the caller: a sign-in can follow a sign-out while
+      // this waits in the queue, and only the latest intent counts.
+      if (_manager.pushIntent == null) {
+        await _optOut();
+      } else {
+        await _optIn();
+      }
+    } catch (e) {
+      NotificationLog.error('Failed to settle the sign-out opt-out: $e');
     }
   }
 
   Future<void> _optOut() async {
-    if (_state != _SignOutOptOutState.owed) return;
+    if (_state == _SignOutOptOutState.applied && _confirmed) return;
 
-    // Not opted in takes no push, and stays owed rather than settled: it is a
-    // person's own opt-out, but also an SDK still starting or a permission the
-    // OS can be given later.
+    // Not opted in takes no push, and the state stays rather than settles: it
+    // is a person's own opt-out, but also an SDK still starting or a
+    // permission the OS can be given later.
     final PushDriver? driver = _manager.pushDriverOrNull;
     if (driver == null || !driver.isOptedIn) return;
 
-    // Recorded first. A kill in between costs one redundant opt-in; the other
-    // order would leave a device opted out with nothing to say why.
-    _state = _SignOutOptOutState.applied;
-    _confirmed = false;
-    await _persist();
+    // Recorded first, and only a recorded one is made: opted out with nothing
+    // to say why, no later launch would opt the device in again. A kill in
+    // between leaves `applied` on an opted-in device, which the next pass
+    // opts out.
+    if (_state == _SignOutOptOutState.owed) {
+      _state = _SignOutOptOutState.applied;
+      _confirmed = false;
+      if (!await _persist()) {
+        _state = _SignOutOptOutState.owed;
 
-    try {
-      await driver.optOut();
-    } catch (e) {
-      NotificationLog.error('Failed to opt the signed-out device out: $e');
-      _state = _SignOutOptOutState.owed;
-      await _persist();
+        return;
+      }
     }
+
+    // A throw keeps `applied`, because the call may have taken effect all the
+    // same. When it did not, the next pass still finds the device opted in.
+    await driver.optOut();
   }
 
   Future<void> _optIn() async {
-    // The opt-out never happened, so there is nothing to give back.
+    // The opt-out never happened, so there is nothing to give back; an
+    // unread vault may still say otherwise.
     if (_state == _SignOutOptOutState.owed) {
+      if (!_known) return;
+
       _state = null;
       await _persist();
 
@@ -142,8 +169,9 @@ class SignOutOptOut {
     try {
       // OneSignal's `optIn()` also requests the permission: a dialog when it
       // was never asked, the open-settings one when it is denied, and on iOS
-      // the full request over a provisional one. Only a full permission
-      // leaves it nothing to ask.
+      // the full request over a provisional one. A full permission leaves it
+      // nothing to ask, with one exception the driver cannot see: iOS shows
+      // the open-settings dialog when every alert style is switched off.
       if (await driver.permissionState() != PushPermissionState.authorized) {
         return;
       }
@@ -152,8 +180,11 @@ class SignOutOptOut {
       // Dropped before the call, so a sign-out arriving during it owes its
       // own opt-out instead of finding this one.
       _state = null;
+      _confirmed = false;
       await driver.optIn();
     } catch (e) {
+      // Over an `owed` a sign-out set meanwhile too: the device is still the
+      // one this package opted out.
       NotificationLog.error('Failed to opt the device in again: $e');
       _state = _SignOutOptOutState.applied;
     }
@@ -162,29 +193,46 @@ class SignOutOptOut {
   }
 
   Future<void> _load() async {
-    if (!Magic.bound('vault')) return;
+    if (_known) return;
 
+    await (_loading ??= _read().whenComplete(() => _loading = null));
+  }
+
+  Future<void> _read() async {
     try {
-      final String? stored = await Vault.get(vaultKey);
-      _state = _SignOutOptOutState.values.asNameMap()[stored];
-      _confirmed = _state == _SignOutOptOutState.applied;
+      if (Magic.bound('vault')) {
+        final String? stored = await Vault.get(vaultKey);
+        _state = _SignOutOptOutState.values.asNameMap()[stored] ?? _state;
+      }
+      _known = true;
     } catch (e) {
       NotificationLog.error('Failed to read the sign-out opt-out: $e');
     }
   }
 
-  Future<void> _persist() async {
-    if (!Magic.bound('vault')) return;
+  /// Writes [_state] to the vault, answering whether a later launch will find
+  /// it there.
+  Future<bool> _persist() async {
+    if (!Magic.bound('vault')) return false;
 
     final _SignOutOptOutState? state = _state;
+    _unsaved = true;
+    if (!_known && state != _SignOutOptOutState.applied) return false;
+
     try {
       if (state == null) {
         await Vault.delete(vaultKey);
       } else {
         await Vault.put(vaultKey, state.name);
       }
+      _known = true;
+      _unsaved = _state != state;
+
+      return true;
     } catch (e) {
       NotificationLog.error('Failed to persist the sign-out opt-out: $e');
+
+      return false;
     }
   }
 }

@@ -822,7 +822,10 @@ class NotificationManager {
       _onPushIdentityChanged,
     );
     _pushPermissionSubscription = driver.onPermissionChanged.listen(
-      _onPushPermissionChanged,
+      // Whatever it changed to: a provisional permission granted in full is
+      // what an opt-in may be waiting for, and [SignOutOptOut] asks the
+      // platform itself.
+      (PushPermissionState _) => unawaited(_signOutOptOut.settle()),
       onError: (Object error) =>
           NotificationLog.error('Push permission stream failed: $error'),
     );
@@ -1210,14 +1213,6 @@ class NotificationManager {
     if (reported == null) return;
 
     _pushIdentityConverged = reported == _pushIntent;
-  }
-
-  /// Gives back the opt-in a sign-in could not make without a prompt, once the
-  /// permission it waited for is granted.
-  void _onPushPermissionChanged(PushPermissionState permission) {
-    if (permission != PushPermissionState.authorized) return;
-
-    unawaited(_signOutOptOut.settle());
   }
 
   /// Republishes a foreground push and refreshes the list behind it.
@@ -1634,7 +1629,13 @@ class NotificationManager {
   /// Returns `true` if permission was granted, `false` otherwise. See
   /// [PushDriver.requestPermission] for what a `false` does and does not say.
   Future<bool> requestPushPermission() async {
-    return await pushDriver.requestPermission();
+    final bool granted = await pushDriver.requestPermission();
+
+    // Asked for here because no event may follow: OneSignal's observer carries
+    // a bool, and a provisional permission granted in full was already true.
+    if (granted) unawaited(_signOutOptOut.settle());
+
+    return granted;
   }
 
   /// Open the platform page where this app's push permission is switched on.
@@ -1951,10 +1952,15 @@ class NotificationManager {
     // Only a device that was somebody's: this also runs on a signed-out boot
     // and on every auth change of a guest.
     await _loadPushIntent();
-    final bool endsSession = _pushIntent != null;
+    final bool owesOptOut = registrationLeft && _pushIntent != null;
 
+    // Before the intent goes, so a kill in between leaves the opt-out owed
+    // rather than forgotten. And again after it, because a pass still running
+    // for the person who left drops what is owed while they are the intent.
+    if (owesOptOut) await _signOutOptOut.owe();
     await want(null);
-    if (endsSession && registrationLeft) await _signOutOptOut.owe();
+    if (owesOptOut) await _signOutOptOut.owe();
+
     await reconcilePushIdentity();
   }
 
