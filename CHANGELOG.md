@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-23
+
 ### Fixed
 
 - **The list and the preferences of a person are cleared at sign-out in an app that draws its own screen.** `NotificationsListController` and `NotificationPreferencesController` subscribed to the end of the session in `onInit`, which magic calls only for the controller that backs a view. A screen of the app over `NotificationsListController.instance` never got it, so the next person on the device saw the previous person's rows and page. Both now subscribe on construction and stop on `dispose`. On a direct account switch the list reads again when the clear took a read the new person had already started. (`lib/src/http/notifications_list_controller.dart`, `lib/src/http/notification_preferences_controller.dart`, `test/http/`)
