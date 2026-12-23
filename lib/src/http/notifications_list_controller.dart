@@ -73,8 +73,33 @@ class NotificationsListController extends MagicController
   /// so "sign out while the spinner is up" reaches it.
   int _session = 0;
 
-  /// Forget the page held for the session that just ended.
+  /// The last read: its page, and the auth generation and the push intent it
+  /// started under.
+  ({int page, int? authState, String? intent})? _lastRead;
+
+  /// The `Auth.stateNotifier` generation, or `null` when the host binds none.
+  int? get _authState => Magic.bound('auth') ? Auth.stateNotifier.value : null;
+
+  /// The page the person now declared was reading, or `null` when the last
+  /// read was not theirs.
+  ///
+  /// On a direct switch the clear follows the declaration, and so comes after
+  /// a read the host started on the auth change itself: same generation, but
+  /// the intent was still the previous person. A sign-out never looks like
+  /// that, since the intent it finds is the reader's own or nobody.
+  int? _pageOfNewPerson() {
+    final ({int page, int? authState, String? intent})? read = _lastRead;
+    final String? intent = Notify.manager.pushIntent;
+    if (read == null || read.authState == null || intent == null) return null;
+    if (read.authState != _authState || read.intent == intent) return null;
+
+    return read.page;
+  }
+
+  /// Forget the page held for the session that just ended, and read again when
+  /// that took the page of the person who just signed in.
   void _clearSession() {
+    final int? page = _pageOfNewPerson();
     _session++;
     _currentPage = 1;
     pageNotifier.value = null;
@@ -83,6 +108,7 @@ class NotificationsListController extends MagicController
     // DATA, so that call left the status reading success, which claims a load
     // that answered nothing rather than a screen holding nothing yet.
     setEmpty();
+    if (page != null) unawaited(loadPage(page));
   }
 
   /// Read [page] from the backend and publish it.
@@ -104,6 +130,11 @@ class NotificationsListController extends MagicController
   /// throw here and lose the error state this catch exists to set.
   Future<void> loadPage(int page) async {
     final int session = _session;
+    _lastRead = (
+      page: page,
+      authState: _authState,
+      intent: Notify.manager.pushIntent,
+    );
 
     setLoading();
 

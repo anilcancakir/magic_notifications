@@ -359,6 +359,45 @@ void main() {
       expect(controller.currentPage, 1);
     });
 
+    for (final bool isAnswered in <bool>[true, false]) {
+      test('a read the next person started before the clear is made again, '
+          '${isAnswered ? 'answered' : 'in flight'}', () async {
+        Auth.fake();
+        addTearDown(Auth.unfake);
+        await Notify.initializePush('user_A');
+        fakePages(lastPage: 3);
+        await controller.loadPage(3);
+
+        // The auth change of a direct switch: the screen reads at once, and
+        // the clear follows the declaration.
+        Auth.stateNotifier.value++;
+        final Future<void> reading = controller.loadPage(1);
+        if (isAnswered) await reading;
+        await Notify.initializePush('user_B');
+        await reading;
+        await pumpEventQueue();
+
+        expect(
+          controller.pageNotifier.value?.data.single.title,
+          'Item on page 1',
+        );
+        expect(controller.isSuccess, isTrue);
+      });
+    }
+
+    test('a sign-out does not read again for the person leaving', () async {
+      Auth.fake();
+      addTearDown(Auth.unfake);
+      await Notify.initializePush('user_A');
+      fakePages(lastPage: 3);
+      await controller.loadPage(2);
+
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(controller.pageNotifier.value, isNull);
+    });
+
     test('onInit does not subscribe a second time', () async {
       await Notify.logoutPush();
       controller.onInit();
