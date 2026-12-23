@@ -174,6 +174,14 @@ class _LateReleases extends FakeNetworkDriver {
   /// The external id the server would send to on this device.
   String? registered;
 
+  /// What the server took, in order.
+  final List<String> taken = <String>[];
+
+  /// Whether a report is taken at once and its answer waits in [heldAnswers].
+  bool holdAnswers = false;
+
+  final List<Completer<void>> heldAnswers = <Completer<void>>[];
+
   @override
   Future<MagicResponse> post(
     String url, {
@@ -185,9 +193,16 @@ class _LateReleases extends FakeNetworkDriver {
       held.add(release);
       await release.future;
       registered = null;
+      taken.add('release');
       if (loseAnswers) return Http.response(null, 0);
     } else if (url.endsWith('/push-state')) {
       registered = (data as Map<String, dynamic>)['external_id'] as String?;
+      taken.add('report');
+      if (holdAnswers) {
+        final Completer<void> answer = Completer<void>();
+        heldAnswers.add(answer);
+        await answer.future;
+      }
     }
 
     return super.post(url, data: data, headers: headers);
@@ -1051,6 +1066,136 @@ void main() {
         });
       }
     }
+
+    test('one that ends in the sign-out of the next person brings nobody '
+        'back', () async {
+      final _LateReleases network = _LateReleases();
+      Magic.app.setInstance('network', network);
+      useDriver();
+      await declareIdentity();
+
+      final Future<void> first = Notify.pushState.release();
+      await pumpEventQueue();
+      await Notify.logoutPush();
+      await Auth.logout();
+      signIn('u2');
+      await redeclare('user_u2');
+
+      // `u2` signs out too, with a request of their own.
+      final Future<void> second = Notify.pushState.release();
+      await pumpEventQueue();
+      expect(network.held, hasLength(2));
+      network.held.first.complete();
+      await first;
+      await pumpEventQueue();
+      expect(network.taken, <String>['report', 'report', 'release']);
+
+      network.held.last.complete();
+      await second;
+      await Notify.logoutPush();
+      await Auth.logout();
+      await pumpEventQueue();
+      expect(network.registered, isNull);
+    });
+
+    test('one that ends two sessions later still reports the person of '
+        'now', () async {
+      final _LateReleases network = _LateReleases();
+      Magic.app.setInstance('network', network);
+      useDriver();
+      await declareIdentity();
+
+      final Future<void> first = Notify.pushState.release();
+      await pumpEventQueue();
+      await Notify.logoutPush();
+      await Auth.logout();
+      signIn('u2');
+      await redeclare('user_u2');
+      final Future<void> second = Notify.pushState.release();
+      await pumpEventQueue();
+      network.held.last.complete();
+      await second;
+      await Notify.logoutPush();
+      await Auth.logout();
+      signIn('u3');
+      await redeclare('user_u3');
+
+      network.held.first.complete();
+      await first;
+      await pumpEventQueue();
+      expect(network.registered, 'user_u3');
+    });
+
+    test('a report answered around the end of a late release does not hide '
+        'the repair', () async {
+      for (int offset = 0; offset < 24; offset++) {
+        for (final bool answerFirst in <bool>[true, false]) {
+          Notify.forgetDrivers();
+          final _LateReleases network = _LateReleases();
+          Magic.app.setInstance('network', network);
+          useDriver();
+          await declareIdentity();
+          final Future<void> release = Notify.pushState.release();
+          await pumpEventQueue();
+          await Notify.logoutPush();
+          await Auth.logout();
+
+          network.holdAnswers = true;
+          signIn('u1');
+          await redeclare('user_u1');
+          expect(network.heldAnswers, hasLength(1));
+          network.holdAnswers = false;
+
+          final Completer<void> answer = network.heldAnswers.single;
+          final Completer<void> released = network.held.single;
+          (answerFirst ? answer : released).complete();
+          for (int turn = 0; turn < offset; turn++) {
+            await Future<void>.value();
+          }
+          (answerFirst ? released : answer).complete();
+          await release;
+          await pumpEventQueue();
+
+          expect(
+            network.registered,
+            'user_u1',
+            reason: '$offset turns, the answer first: $answerFirst',
+          );
+        }
+      }
+    });
+
+    test('a report of the last session does not answer for the next '
+        'one', () async {
+      for (int offset = 0; offset < 24; offset++) {
+        Notify.forgetDrivers();
+        final _LateReleases network = _LateReleases()..holdAnswers = true;
+        Magic.app.setInstance('network', network);
+        useDriver();
+        await declareIdentity();
+        final Completer<void> answer = network.heldAnswers.single;
+        network.holdAnswers = false;
+
+        final Future<void> release = Notify.pushState.release();
+        await pumpEventQueue();
+        network.held.single.complete();
+        await release;
+        await Notify.logoutPush();
+        await Auth.logout();
+        expect(network.registered, isNull);
+
+        signIn('u1');
+        final Future<void> arriving = Notify.initializePush('user_u1');
+        for (int turn = 0; turn < offset; turn++) {
+          await Future<void>.value();
+        }
+        answer.complete();
+        await arriving;
+        await pumpEventQueue();
+
+        expect(network.registered, 'user_u1', reason: '$offset turns');
+      }
+    });
 
     test('one that ends after its own session registers nobody', () async {
       final _LateReleases network = _LateReleases();

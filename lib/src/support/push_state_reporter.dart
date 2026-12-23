@@ -10,6 +10,9 @@ import '../models/push_subscription.dart';
 import '../notification_manager.dart';
 import 'notification_log.dart';
 
+/// One signed-in session: the person, and how many sessions ended before it.
+typedef _Session = ({int sessionsEnded, String? person});
+
 /// Tells the host's backend whether a push sent to this device would arrive,
 /// and stops this device vouching for a person who signs out of it.
 ///
@@ -85,11 +88,18 @@ class PushStateReporter {
   /// report is due rather than watched: nothing announces a refreshed token.
   int? _lastReportedToken;
 
-  /// Whether the server is known to hold no registration of this device.
+  /// Raised whenever the memo is dropped, so the answer of a report sent
+  /// before that does not write it back.
+  int _memoGeneration = 0;
+
+  /// The people the server may hold a registration of this device for, by
+  /// external id, and `null` for whoever an earlier launch reported.
   ///
-  /// Survives [forget], because an app may drop the session before it detaches
-  /// the device, and the answer has to outlive the token.
-  bool _isReleased = false;
+  /// A release takes back only what the server holds for the person asking,
+  /// and an accepted report replaces everybody else's. Survives [forget],
+  /// because an app may drop the session before it detaches the device, and
+  /// the answer has to outlive the token.
+  final Set<String?> _holders = <String?>{null};
 
   /// How many reports were begun, and the ones that are not over.
   ///
@@ -97,7 +107,12 @@ class PushStateReporter {
   /// brings the registration back. A release settles the matter only with none
   /// in the air from its start to its answer.
   int _reportsBegun = 0;
-  final Set<Object> _reportsInFlight = <Object>{};
+  final Map<Object, String?> _reportsInFlight = <Object, String?>{};
+
+  /// The person of the last report begun, and how often that changed, so a
+  /// report can tell that another person's overlapped it.
+  String? _lastReporter;
+  int _reporterChanges = 0;
 
   /// How many sessions ended while [watch] was armed, so a release can tell
   /// that it outlived its own.
@@ -119,8 +134,12 @@ class PushStateReporter {
   /// Whether [_logForeignPrefix] has said its line in this process.
   bool _hasLoggedForeignPrefix = false;
 
-  /// The release currently in the air, joined by a caller arriving mid-flight.
+  /// The release currently in the air, joined by a caller of the same session
+  /// arriving mid-flight.
   Future<void>? _releaseInFlight;
+
+  /// The session the last release was asked for in.
+  _Session? _lastReleaseSession;
 
   /// The driver whose change streams are watched, compared by identity so a
   /// replaced driver is picked up rather than left unheard.
@@ -152,11 +171,12 @@ class PushStateReporter {
   /// report nothing has withdrawn.
   ///
   /// True until a [release] is accepted with no report overlapping it, or finds
-  /// a device the SDK says has no subscription. A launch that has not reported
-  /// yet is included, since an earlier one may have. Always false for an app
-  /// that does not name both endpoints.
+  /// a device the SDK says has no subscription. It takes back only the
+  /// registration of the person releasing: another one's, or one of an earlier
+  /// launch, stays until a report was accepted in its place. Always false for
+  /// an app that does not name both endpoints.
   bool get mayBeRegistered =>
-      isConfigured && (!_isReleased || _reportsInFlight.isNotEmpty);
+      isConfigured && (_holders.isNotEmpty || _reportsInFlight.isNotEmpty);
 
   /// Starts keeping the backend's picture of this device current.
   ///
@@ -235,7 +255,8 @@ class PushStateReporter {
   ///
   /// Safe to call twice: a caller arriving mid-flight joins the release in
   /// the air, and a subscription this session already released is not posted
-  /// again until a new report is sent for it.
+  /// again until a new report is sent for it. The release of an earlier
+  /// session is not joined, since it speaks for somebody else.
   ///
   /// A refused or failed release is logged and the sign-out proceeds; the
   /// memo is left as it was, because the server still holds the old row.
@@ -244,11 +265,15 @@ class PushStateReporter {
   ///
   /// A release that ends in a later session than it began in may have reached
   /// the server after that session's report and removed it, so the device is
-  /// reported again.
-  Future<void> release() {
-    final Future<void>? inFlight = _releaseInFlight;
-    if (inFlight != null) return inFlight;
+  /// reported again, unless that session has asked for its own release.
+  Future<void> release() async {
+    // Asked first, because an app without the endpoints may bind no auth.
+    if (_releasePath == null) return;
 
+    final Future<void>? inFlight = _releaseInFlight;
+    if (inFlight != null && _lastReleaseSession == _session) return inFlight;
+
+    _lastReleaseSession = _session;
     final Future<void> attempt = _release();
     _releaseInFlight = attempt;
 
@@ -263,8 +288,7 @@ class PushStateReporter {
   /// subscription id stays: it names this device's own row.
   void forget() {
     _sessionsEnded++;
-    _lastReportedState = null;
-    _lastReportedToken = null;
+    _dropMemo();
     _releasedSubscriptionId = null;
   }
 
@@ -280,15 +304,30 @@ class PushStateReporter {
     _stopWatchingDriver();
 
     _watchedDriver = null;
-    _lastReportedState = null;
-    _lastReportedToken = null;
-    _isReleased = false;
+    forget();
+    _holders
+      ..clear()
+      ..add(null);
     _reportsInFlight.clear();
     _hasLoggedForeignPrefix = false;
     _reportedSubscriptionId = null;
-    _releasedSubscriptionId = null;
     _releaseInFlight = null;
+    _lastReleaseSession = null;
   }
+
+  /// Drops the memo, and with it whatever a report still in the air would
+  /// write into it.
+  void _dropMemo() {
+    _memoGeneration++;
+    _lastReportedState = null;
+    _lastReportedToken = null;
+  }
+
+  /// The session now running, as a value to compare.
+  _Session get _session => (
+    sessionsEnded: _sessionsEnded,
+    person: Auth.check() ? _currentExternalId() : null,
+  );
 
   /// The configured report endpoint, or `null` when the app names none.
   String? get _reportPath => _configuredPath(reportPathKey);
@@ -366,9 +405,18 @@ class PushStateReporter {
     // guaranteed 401.
     if (!Auth.check()) return;
 
+    final _Session session = _session;
+    final String? person = session.person;
+    if (person != _lastReporter) _reporterChanges++;
+    _lastReporter = person;
+    final int reporterChanges = _reporterChanges;
+    final bool overlapsAnother = _reportsInFlight.values.any(
+      (String? other) => other != person,
+    );
+
     _reportsBegun++;
     final Object report = Object();
-    _reportsInFlight.add(report);
+    _reportsInFlight[report] = person;
 
     try {
       final PushDeliverySnapshot snapshot = await _manager
@@ -379,12 +427,17 @@ class PushStateReporter {
           '|${snapshot.subscriptionId ?? ''}';
 
       final int? token = await _tokenHash();
+
+      // Sent now, it would go out under the token of the next session, which
+      // reports for itself.
+      if (session != _session) return;
       if (state == _lastReportedState && token == _lastReportedToken) return;
 
       // Before the answer: a report the server took and whose answer was lost
       // registers the device all the same.
-      _isReleased = false;
+      _holders.add(person);
       _releasedSubscriptionId = null;
+      final int memoGeneration = _memoGeneration;
 
       final MagicResponse response = await Http.post(
         path,
@@ -399,9 +452,16 @@ class PushStateReporter {
         return;
       }
 
-      _lastReportedState = state;
-      _lastReportedToken = token;
       _reportedSubscriptionId = snapshot.subscriptionId;
+      if (!overlapsAnother && reporterChanges == _reporterChanges) {
+        _holders
+          ..clear()
+          ..add(person);
+      }
+      if (memoGeneration == _memoGeneration) {
+        _lastReportedState = state;
+        _lastReportedToken = token;
+      }
     } catch (error) {
       // Logged and left: the memo is untouched, so the next lifecycle event
       // reports again rather than this device going quiet.
@@ -433,8 +493,7 @@ class PushStateReporter {
 
     final int reportsBegun = _reportsBegun;
     final bool isAlone = _reportsInFlight.isEmpty;
-    final int sessionsEnded = _sessionsEnded;
-    final String? person = _currentExternalId();
+    final _Session session = _session;
     bool isSent = false;
 
     try {
@@ -452,12 +511,16 @@ class PushStateReporter {
             reportsBegun == _reportsBegun &&
             _manager.isPushStateKnown &&
             snapshot.reachability != PushReachability.unavailable) {
-          _isReleased = true;
+          _holders.clear();
         }
 
         return;
       }
       if (subscriptionId == _releasedSubscriptionId) return;
+
+      // The caller stopped waiting and the session ended: sent now, it would
+      // take the registration of whoever is signed in.
+      if (session != _session) return;
 
       isSent = true;
       final MagicResponse response = await Http.post(
@@ -475,25 +538,26 @@ class PushStateReporter {
 
       // 3. The server holds no row for this device any more, so neither half
       //    of the memo may claim it does: the next person reports from scratch.
-      _lastReportedState = null;
-      _lastReportedToken = null;
-      _reportedSubscriptionId = null;
+      _dropMemo();
 
       // 4. Unless a report overlapped this, and may have come in after it.
       if (isAlone && reportsBegun == _reportsBegun) {
-        _releasedSubscriptionId = subscriptionId;
-        _isReleased = true;
+        _reportedSubscriptionId = null;
+        if (session == _session) _releasedSubscriptionId = subscriptionId;
+        _holders.remove(session.person);
       }
     } catch (error) {
       NotificationLog.error('Push device release failed: $error');
     } finally {
       // Whatever the answer was: a lost one can hide a release the server
-      // took. Within the same session it is the sign-out still running, and a
-      // report would undo the release.
-      final bool isLate =
-          sessionsEnded != _sessionsEnded || person != _currentExternalId();
-      if (isSent && isLate && reportsBegun != _reportsBegun) {
-        _lastReportedState = null;
+      // took. While the current session has asked for a release, this one or
+      // another, its sign-out is running and a report would undo it.
+      final bool isLate = session != _session;
+      if (isSent &&
+          isLate &&
+          _lastReleaseSession != _session &&
+          reportsBegun != _reportsBegun) {
+        _dropMemo();
         _reportDriverChange();
       }
     }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:magic/magic.dart';
@@ -185,9 +186,17 @@ class _SwitchingPushDriver extends PushDriver {
 
 /// A vault that answers every call only after some turns of the event loop.
 class _SlowVault extends MagicVaultService {
-  _SlowVault() : super.forTesting();
+  _SlowVault([Map<String, String>? stored])
+    : values = <String, String>{...?stored},
+      super.forTesting();
 
-  final Map<String, String> values = <String, String>{};
+  final Map<String, String> values;
+
+  /// When set, a write or a removal that is due throws while it says so.
+  bool Function()? fails;
+
+  /// Awaited before a write that is due is made.
+  Future<void> Function()? onPut;
 
   int getTurns = 3;
   int putTurns = 3;
@@ -203,13 +212,50 @@ class _SlowVault extends MagicVaultService {
   @override
   Future<void> put(String key, String value) async {
     await _wait(putTurns);
+    if (fails?.call() ?? false) throw MagicVaultException('locked');
+    await onPut?.call();
     values[key] = value;
   }
 
   @override
   Future<void> remove(String key) async {
     await _wait(removeTurns);
+    if (fails?.call() ?? false) throw MagicVaultException('locked');
     values.remove(key);
+  }
+}
+
+/// A server that keeps one owner per device, whose releases are scoped to the
+/// person asking. It takes a report at once and a release some turns later.
+class _Server extends FakeNetworkDriver {
+  _Server(this._random, {this.owner});
+
+  final Random _random;
+
+  /// The external id it sends to on this device.
+  String? owner;
+
+  bool isOnline = true;
+
+  @override
+  Future<MagicResponse> post(
+    String url, {
+    dynamic data,
+    Map<String, String>? headers,
+  }) async {
+    final String person = 'user_${Auth.id()}';
+    if (!isOnline) return Http.response(null, 0);
+
+    if (url.endsWith('/release')) {
+      await _wait(_random.nextInt(6));
+      if (owner == person) owner = null;
+    } else {
+      final Map<String, dynamic> body = data as Map<String, dynamic>;
+      if (body['external_id'] == person) owner = person;
+    }
+    await _wait(_random.nextInt(6));
+
+    return super.post(url, data: data, headers: headers);
   }
 }
 
@@ -366,6 +412,23 @@ void main() {
       await pumpEventQueue();
 
       expect(driver.switches, <String>['optOut']);
+    });
+
+    test('covers the row of a person before the one signing out', () async {
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+
+      // The server refuses the report of `u2`, so the row is still `u1`'s,
+      // and the release of `u2` takes nothing of it.
+      network = Http.fake(<String, MagicResponse>{
+        reportPath: Http.response(null, 500),
+      });
+      await signIn('u2');
+      expect(device.disabled, isFalse);
+      await signOut();
+
+      expect(device.disabled, isTrue);
     });
 
     test('a sign-in of another account opts in too', () async {
@@ -1079,6 +1142,243 @@ void main() {
         }
       });
     }
+
+    for (final String nobody in <String>['want(null)', 'a blank id']) {
+      test('$nobody after a sign-out leaves the opt-out owed', () async {
+        for (int turns = 0; turns < 20; turns++) {
+          await signedIn(owed: true);
+
+          final Future<void> leaving = Notify.logoutPush();
+          // Awaiting no turns at all would still let the sign-out move on.
+          if (turns > 0) await _wait(turns);
+          if (nobody == 'want(null)') {
+            await Notify.manager.want(null);
+          } else {
+            await Notify.manager.initializePush(
+              <String, dynamic>{},
+              externalId: '',
+            );
+          }
+          await leaving;
+          await settled();
+
+          expectNobody(optedOut: true, reason: 'after $turns turns');
+        }
+      });
+    }
+
+    test('an app killed in a sign-out that overlaps a pass is opted out by '
+        'the next launch', () async {
+      for (int lead = 0; lead < 24; lead++) {
+        for (int turns = 0; turns < 16; turns++) {
+          await signedIn(owed: true);
+
+          // The pass settles in the few microtasks between the stored reason
+          // and the intent that goes after it.
+          final MagicVaultService storing = vault;
+          vault.onPut = () async {
+            if (identical(storing, vault)) {
+              unawaited(Notify.manager.reconcilePushIdentity());
+            }
+            for (int turn = 0; turn < lead; turn++) {
+              await Future<void>.value();
+            }
+          };
+          unawaited(Notify.logoutPush());
+          await _wait(turns);
+
+          vault = _SlowVault(vault.values);
+          Magic.app.setInstance('vault', vault);
+          device = _Device()
+            ..disabled = device.disabled
+            ..externalId = device.externalId;
+          launch();
+          await Notify.logoutPush();
+          await settled();
+
+          expectNobody(optedOut: true, reason: '$lead, then $turns turns');
+        }
+      }
+    });
+
+    test('an app killed between two declarations of nobody is opted out by '
+        'the next launch', () async {
+      for (int turns = 0; turns < 32; turns++) {
+        await signedIn(owed: true);
+        vault
+          ..putTurns = 6
+          ..removeTurns = 1;
+
+        unawaited(Notify.logoutPush());
+        unawaited(
+          turns.isEven ? Notify.logoutPush() : Notify.manager.want(null),
+        );
+        await _wait(turns ~/ 2);
+
+        vault = _SlowVault(vault.values);
+        Magic.app.setInstance('vault', vault);
+        device = _Device()
+          ..disabled = device.disabled
+          ..externalId = device.externalId;
+        launch();
+        await Notify.logoutPush();
+        await settled();
+
+        expectNobody(optedOut: true, reason: 'after $turns turns');
+      }
+    });
+
+    test('a sign-out does nothing after its manager was reset', () async {
+      for (int turns = 0; turns < 30; turns++) {
+        vault = _SlowVault();
+        Magic.app.setInstance('vault', vault);
+        await signedIn(owed: true);
+        vault.values[NotificationManager.pushIntentKey] = 'user_u1';
+
+        final Future<void> leaving = Notify.logoutPush();
+        await _wait(turns);
+        Notify.forgetDrivers();
+        final _SlowVault next = _SlowVault(<String, String>{
+          NotificationManager.pushIntentKey: 'user_next',
+        });
+        Magic.app.setInstance('vault', next);
+        await leaving;
+        await settled();
+
+        expect(next.values, <String, String>{
+          NotificationManager.pushIntentKey: 'user_next',
+        }, reason: 'after $turns turns');
+        expect(Notify.manager.pushIntent, isNull);
+      }
+    });
+
+    test('any order of calls ends as the last one says', () async {
+      const int orders = 300;
+      const int firstSeed = 1;
+
+      for (int seed = firstSeed; seed < firstSeed + orders; seed++) {
+        final Random random = Random(seed);
+        final bool fails = seed % 4 == 3;
+        final bool kills = seed % 4 == 2;
+        final List<String> log = <String>[];
+        late _Server server;
+        bool isFailing = false;
+
+        /// Starts the app over what the last process left behind. Whatever
+        /// that one had in the air lands on copies nobody reads.
+        void boot(
+          Map<String, String> stored,
+          _Device handset,
+          String? owner, {
+          bool isOnline = true,
+        }) {
+          vault = _SlowVault(stored)
+            ..getTurns = random.nextInt(4)
+            ..putTurns = random.nextInt(4)
+            ..removeTurns = random.nextInt(4)
+            ..fails = (() => isFailing && random.nextBool());
+          Magic.app.setInstance('vault', vault);
+          device = _Device()
+            ..disabled = handset.disabled
+            ..externalId = handset.externalId;
+          server = _Server(random, owner: owner)..isOnline = isOnline;
+          Magic.app.setInstance('network', server);
+          launch();
+        }
+
+        String? person;
+
+        void enter(String id) {
+          person = id;
+          holdSession(id);
+          Notify.pushState.watch();
+          unawaited(Notify.initializePush('user_$id'));
+        }
+
+        void leave() {
+          person = null;
+          unawaited(Notify.logoutPush());
+          unawaited(Auth.logout());
+        }
+
+        boot(<String, String>{}, _Device(), null);
+        enter('u1');
+        await settled();
+        log.add('u1 in');
+
+        for (int step = 0; step < 6; step++) {
+          switch (random.nextInt(kills ? 6 : 5)) {
+            case 0 || 1:
+              final String id = random.nextBool() ? 'u1' : 'u2';
+              // A sign-in screen is only there for somebody signed out.
+              if (person != null) leave();
+              enter(id);
+              log.add('$id in');
+            case 2 || 3:
+              if (person != null && random.nextBool()) {
+                // The person waits for the release only so long.
+                final Future<void> release = Notify.pushState.release();
+                final int patience = random.nextInt(12);
+                await Future.any(<Future<void>>[release, _wait(patience)]);
+                log.add('release, $patience turns');
+              }
+              leave();
+              log.add('out');
+            case 4:
+              server.isOnline = !server.isOnline;
+              isFailing = fails && random.nextBool();
+              log.add('online ${server.isOnline}, failing $isFailing');
+            case 5:
+              boot(
+                vault.values,
+                device,
+                server.owner,
+                isOnline: server.isOnline,
+              );
+              log.add('killed');
+              // The next launch declares the session it finds.
+              if (person case final String id) {
+                enter(id);
+              } else {
+                unawaited(Notify.logoutPush());
+              }
+          }
+          final int turns = random.nextInt(12);
+          await _wait(turns);
+          log.add('$turns turns');
+        }
+
+        await settled();
+        isFailing = false;
+        server.isOnline = true;
+        await Notify.manager.reconcilePushIdentity();
+        await settled();
+
+        final String reason = 'seed $seed: ${log.join(', ')}';
+        final String? subject = person == null ? null : 'user_$person';
+        expect(Notify.manager.pushIntent, subject, reason: reason);
+        expect(device.externalId, subject, reason: reason);
+        if (!fails) {
+          expect(
+            vault.values[NotificationManager.pushIntentKey],
+            subject,
+            reason: reason,
+          );
+        }
+        if (subject != null) {
+          expect(device.disabled, isFalse, reason: reason);
+          expect(server.owner, subject, reason: reason);
+        } else {
+          expect(
+            server.owner == null ||
+                device.disabled ||
+                vault.values.containsKey(SignOutOptOut.vaultKey),
+            isTrue,
+            reason: '$reason; the server sends to ${server.owner}',
+          );
+        }
+      }
+    });
 
     test('a login after the release of a guest is declared', () async {
       // Nobody was declared, and the vault has not been read in this launch.

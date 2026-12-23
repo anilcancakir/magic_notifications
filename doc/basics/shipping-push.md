@@ -121,7 +121,7 @@ A release needs the network. When none was accepted for the session that ends, t
 
 | Situation | What happens |
 | :--- | :--- |
-| The release was accepted, or the endpoints are not configured | No opt-out. An accepted release that a report overlapped does not count, because the server may have taken the report last. |
+| The release was accepted, or the endpoints are not configured | No opt-out. An accepted release does not count when a report overlapped it, because the server may have taken the report last, or when no report was accepted since an earlier person or launch, because it takes back only the registration of the person signing out. |
 | The release failed, was refused or was never made | The driver's `optOut()` runs behind the sign-out. One that throws, or that a kill cut short, is made again when the app next reconciles signed out. |
 | The vault cannot store why the device is opted out, or the app binds none | No opt-out, because no later launch could reverse it. It is tried again at the next reconcile. |
 | Anybody signs in on the device afterwards, in this launch or a later one | The driver's `optIn()` runs once the device carries them. |
