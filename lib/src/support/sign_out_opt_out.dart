@@ -179,7 +179,12 @@ class SignOutOptOut {
       if (await driver.permissionState() != PushPermissionState.authorized) {
         return;
       }
-      if (_manager.pushIntent == null) return;
+
+      // Again after the wait: a sign-out ends the opt-in, and another account
+      // has a login of its own to land first.
+      if (_manager.pushIntent == null || !_manager.isPushIdentityConverged) {
+        return;
+      }
 
       // Dropped before the call, so a sign-out arriving during it owes its
       // own opt-out instead of finding this one.

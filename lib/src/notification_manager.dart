@@ -89,6 +89,9 @@ class NotificationManager {
   /// Whether the device is known to carry [_pushIntent].
   bool _pushIdentityConverged = false;
 
+  /// Backs [isPushStateKnown].
+  bool _isPushStateKnown = false;
+
   /// Whether the automatic permission request has already had its one turn in
   /// this process.
   ///
@@ -839,6 +842,7 @@ class NotificationManager {
 
   /// Stops listening to the attached driver.
   void _detachPushDriver() {
+    _isPushStateKnown = false;
     _attachedPushDriver?.subjectGuard = null;
     _attachedPushDriver = null;
 
@@ -946,6 +950,13 @@ class NotificationManager {
   /// it is a state the app is expected to spend real time in: the network is
   /// the thing that fails here. [onPushReceived] is what makes that state safe.
   bool get isPushIdentityConverged => _pushIdentityConverged;
+
+  /// Whether the attached driver has announced what its SDK holds.
+  ///
+  /// Until it has, an empty subscription id can be a cache nothing was read
+  /// into yet, which a mobile cold start passes through after `initialize`
+  /// returned, and is no evidence that the device has none.
+  bool get isPushStateKnown => _isPushStateKnown;
 
   /// The failure of the last identity operation, or `null` when the last one
   /// succeeded.
@@ -1115,6 +1126,11 @@ class NotificationManager {
   }
 
   /// One reconcile pass, with no single-flight of its own.
+  ///
+  /// The outcome is written only while the pass still serves the current
+  /// intent. One that was overtaken knows nothing about whoever is wanted now,
+  /// and calling them converged would let everything that waits for them, the
+  /// opt-in first, run on a device still carrying somebody else.
   Future<void> _runPushIdentityPass() async {
     await _loadPushIntent();
 
@@ -1128,8 +1144,10 @@ class NotificationManager {
       final String? actual = _blankToNull(await driver.currentExternalId());
 
       if (actual == intent) {
-        _pushIdentityConverged = true;
-        _pushIdentityError = null;
+        if (_pushIntent == intent) {
+          _pushIdentityConverged = true;
+          _pushIdentityError = null;
+        }
       } else {
         // Before the identity moves, never after. Everything this process
         // wrote belongs to the person the device is about to stop being, and
@@ -1150,10 +1168,12 @@ class NotificationManager {
         // observers, in [_onPushIdentityChanged], are the confirmation that it
         // reached the server.
         final String? readBack = _blankToNull(await driver.currentExternalId());
-        _pushIdentityConverged = readBack == intent;
-        _pushIdentityError = null;
+        if (_pushIntent == intent) {
+          _pushIdentityConverged = readBack == intent;
+          _pushIdentityError = null;
+        }
 
-        if (!_pushIdentityConverged) {
+        if (readBack != intent) {
           NotificationLog.error(
             'Push identity did not take: wanted "${intent ?? 'nobody'}", '
             'the device reports "${readBack ?? 'nobody'}".',
@@ -1164,7 +1184,7 @@ class NotificationManager {
       // Only onto an identity that actually landed. Writing an email address
       // and a name onto a device still carrying the previous person is the
       // leak this whole pass exists to prevent, wearing a different hat.
-      if (_pushIdentityConverged) {
+      if (_pushIntent == intent && _pushIdentityConverged) {
         await _applyPushAttributes(driver, intent);
       }
     } catch (e) {
@@ -1173,23 +1193,28 @@ class NotificationManager {
       // is not carrying the intent. A false [isPushIdentityConverged] with a
       // null [pushIdentityError] is the other case, where the call was issued
       // and simply did not take.
-      _pushIdentityConverged = false;
-      _pushIdentityError = e;
+      if (_pushIntent == intent) {
+        _pushIdentityConverged = false;
+        _pushIdentityError = e;
+      }
       NotificationLog.error(
         'Push identity operation failed for '
         '"${intent ?? 'sign-out'}": $e',
       );
     }
 
+    // Only when the intent has not moved since this pass captured it: a
+    // caller that changed it while this pass was in the air owns its own
+    // pass, and settles and reports for it there. See
+    // [onPushIdentityReconciled].
+    if (_pushIntent != intent) return;
+
     // Not awaited: an SDK call that hangs or is refused must not hold a
     // sign-out or a sign-in. After the identity, whether or not it landed, so
     // an opt-in never comes before the login it belongs to.
     unawaited(_signOutOptOut.settle());
 
-    // Only when the intent has not moved since this pass captured it: a
-    // caller that changed it while this pass was in the air owns its own
-    // pass, and reports for it there. See [onPushIdentityReconciled].
-    if (_pushIntent == intent && !_pushIdentityReconciledController.isClosed) {
+    if (!_pushIdentityReconciledController.isClosed) {
       _pushIdentityReconciledController.add(
         PushIdentityReconciled(
           intent: intent,
@@ -1207,7 +1232,10 @@ class NotificationManager {
   /// device carries none, so it is not evidence in either direction.
   void _onPushIdentityChanged(PushIdentityChange change) {
     final bool? optedIn = change.optedIn;
-    if (optedIn != null) _signOutOptOut.onOptedInReported(optedIn);
+    if (optedIn != null) {
+      _isPushStateKnown = true;
+      _signOutOptOut.onOptedInReported(optedIn);
+    }
 
     final String? reported = _blankToNull(change.externalId);
     if (reported == null) return;

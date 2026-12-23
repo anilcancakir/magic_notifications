@@ -91,6 +91,14 @@ class PushStateReporter {
   /// the device, and the answer has to outlive the token.
   bool _isReleased = false;
 
+  /// How many reports were begun, and the ones that are not over.
+  ///
+  /// The server can take a report after a release it was sent before, which
+  /// brings the registration back. A release settles the matter only with none
+  /// in the air from its start to its answer.
+  int _reportsBegun = 0;
+  final Set<Object> _reportsInFlight = <Object>{};
+
   /// The subscription id the last ACCEPTED report was written under.
   ///
   /// Held beside the memo rather than parsed out of it because it answers a
@@ -139,10 +147,12 @@ class PushStateReporter {
   /// Whether the server may still send to this device on the strength of a
   /// report nothing has withdrawn.
   ///
-  /// True until a [release] is accepted, a launch that has not reported yet
-  /// included, since an earlier one may have. Always false for an app that
-  /// does not name both endpoints.
-  bool get mayBeRegistered => isConfigured && !_isReleased;
+  /// True until a [release] is accepted with no report overlapping it, or finds
+  /// a device the SDK says has no subscription. A launch that has not reported
+  /// yet is included, since an earlier one may have. Always false for an app
+  /// that does not name both endpoints.
+  bool get mayBeRegistered =>
+      isConfigured && (!_isReleased || _reportsInFlight.isNotEmpty);
 
   /// Starts keeping the backend's picture of this device current.
   ///
@@ -264,6 +274,7 @@ class PushStateReporter {
     _lastReportedState = null;
     _lastReportedToken = null;
     _isReleased = false;
+    _reportsInFlight.clear();
     _hasLoggedForeignPrefix = false;
     _reportedSubscriptionId = null;
     _releasedSubscriptionId = null;
@@ -346,6 +357,10 @@ class PushStateReporter {
     // guaranteed 401.
     if (!Auth.check()) return;
 
+    _reportsBegun++;
+    final Object report = Object();
+    _reportsInFlight.add(report);
+
     try {
       final PushDeliverySnapshot snapshot = await _manager
           .pushDeliverySnapshot();
@@ -382,6 +397,8 @@ class PushStateReporter {
       // Logged and left: the memo is untouched, so the next lifecycle event
       // reports again rather than this device going quiet.
       NotificationLog.error('Push delivery report failed: $error');
+    } finally {
+      _reportsInFlight.remove(report);
     }
   }
 
@@ -413,14 +430,19 @@ class PushStateReporter {
       final String? subscriptionId =
           snapshot.subscriptionId ?? _reportedSubscriptionId;
       if (subscriptionId == null) {
-        // No subscription is nothing to send to; no answer is not the same.
-        if (snapshot.reachability != PushReachability.unavailable) {
+        // No subscription is nothing to send to; no answer, or one from before
+        // the SDK read its state, is not the same.
+        if (_manager.isPushStateKnown &&
+            snapshot.reachability != PushReachability.unavailable) {
           _isReleased = true;
         }
 
         return;
       }
       if (subscriptionId == _releasedSubscriptionId) return;
+
+      final int reportsBegun = _reportsBegun;
+      final bool isAlone = _reportsInFlight.isEmpty;
 
       final MagicResponse response = await Http.post(
         path,
@@ -440,8 +462,12 @@ class PushStateReporter {
       _lastReportedState = null;
       _lastReportedToken = null;
       _reportedSubscriptionId = null;
-      _releasedSubscriptionId = subscriptionId;
-      _isReleased = true;
+
+      // 4. Unless a report overlapped this, and may have come in after it.
+      if (isAlone && reportsBegun == _reportsBegun) {
+        _releasedSubscriptionId = subscriptionId;
+        _isReleased = true;
+      }
     } catch (error) {
       NotificationLog.error('Push device release failed: $error');
     }

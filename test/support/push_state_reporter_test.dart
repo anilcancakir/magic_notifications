@@ -46,6 +46,10 @@ class _ReportingPushDriver extends PushDriver {
     _identityChanges.add(PushIdentityChange(subscriptionId: next));
   }
 
+  /// Announces the first state the SDK read.
+  void announceState() =>
+      _identityChanges.add(const PushIdentityChange(optedIn: true));
+
   /// Closes both controllers, so a stream does not outlive its test.
   Future<void> dispose() async {
     await _permissionChanges.close();
@@ -126,6 +130,33 @@ class _User extends Model with Authenticatable {
 
   @override
   List<String> get fillable => <String>['id'];
+}
+
+/// A network that holds every report until the test answers it.
+class _HeldReports extends FakeNetworkDriver {
+  final List<Completer<void>> held = <Completer<void>>[];
+
+  void answer() {
+    for (final Completer<void> report in held) {
+      report.complete();
+    }
+    held.clear();
+  }
+
+  @override
+  Future<MagicResponse> post(
+    String url, {
+    dynamic data,
+    Map<String, String>? headers,
+  }) async {
+    if (url.endsWith('/push-state')) {
+      final Completer<void> report = Completer<void>();
+      held.add(report);
+      await report.future;
+    }
+
+    return super.post(url, data: data, headers: headers);
+  }
 }
 
 /// A guard whose token store does not answer.
@@ -901,12 +932,42 @@ void main() {
 
     test('a device with no subscription has no registration left', () async {
       Http.fake();
-      useDriver().subscriptionId = null;
+      final _ReportingPushDriver driver = useDriver()..subscriptionId = null;
       await declareIdentity();
 
+      // Until the SDK has said what it holds, an empty id is not an answer.
       await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
 
+      driver.announceState();
+      await pumpEventQueue();
+      await Notify.pushState.release();
       expect(Notify.pushState.mayBeRegistered, isFalse);
+    });
+
+    test('a report that overlaps a release leaves it open', () async {
+      final _HeldReports network = _HeldReports();
+      Magic.app.setInstance('network', network);
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+      expect(network.held, hasLength(1));
+
+      // Sent before the release: the server may take it after.
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+      network.answer();
+      await pumpEventQueue();
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+
+      // Nothing in the air: this one settles it.
+      await Notify.pushState.release();
+      expect(Notify.pushState.mayBeRegistered, isFalse);
+
+      // Begun after it: open again before the answer.
+      driver.changePermission(PushPermissionState.denied);
+      await Future<void>.delayed(Duration.zero);
+      expect(Notify.pushState.mayBeRegistered, isTrue);
+      network.answer();
     });
 
     test('a refused release can be tried again', () async {

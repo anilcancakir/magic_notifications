@@ -49,6 +49,15 @@ class _SwitchingPushDriver extends PushDriver {
   /// OneSignal's cache does: not opted in, and no permission.
   bool ready = true;
 
+  /// When set, `login` waits on it.
+  Completer<void>? loginGate;
+
+  /// When set, `login` throws it.
+  Object? loginError;
+
+  /// When set, `permissionState` waits on it.
+  Completer<void>? permissionGate;
+
   /// Whether a `login` leaves the identity to a later SDK event.
   bool loginLags = false;
 
@@ -98,14 +107,19 @@ class _SwitchingPushDriver extends PushDriver {
   }
 
   @override
-  Future<PushPermissionState> permissionState() async =>
-      ready ? device.permission : PushPermissionState.notDetermined;
+  Future<PushPermissionState> permissionState() async {
+    await permissionGate?.future;
+
+    return ready ? device.permission : PushPermissionState.notDetermined;
+  }
 
   @override
   Future<void> initialize(Map<String, dynamic> config) async {}
 
   @override
   Future<void> login(String externalId) async {
+    await loginGate?.future;
+    if (loginError case final Object error) throw error;
     if (!loginLags) device.externalId = externalId;
   }
 
@@ -116,7 +130,7 @@ class _SwitchingPushDriver extends PushDriver {
   Future<String?> currentExternalId() async => device.externalId;
 
   @override
-  Future<String?> currentSubscriptionId() async => 'sub-phone';
+  Future<String?> currentSubscriptionId() async => ready ? 'sub-phone' : null;
 
   @override
   Future<bool> requestPermission() async {
@@ -632,6 +646,78 @@ void main() {
     driver.announceIdentity('user_u1');
     await pumpEventQueue();
     expect(driver.switches, <String>['optOut', 'optIn']);
+  });
+
+  group('an account switched while the opt-in is on its way', () {
+    setUp(() async {
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+      goOnline(online: true);
+      driver.switches.clear();
+    });
+
+    test('waits for the second login, not the first', () async {
+      driver.loginGate = Completer<void>();
+      final Future<void> first = Notify.initializePush('user_u1');
+      await pumpEventQueue();
+      await Notify.manager.want('user_u2');
+      driver.loginGate!.complete();
+      driver.loginGate = null;
+      await first;
+      await pumpEventQueue();
+
+      expect(Notify.manager.isPushIdentityConverged, isFalse);
+      expect(driver.switches, isEmpty);
+
+      await Notify.manager.reconcilePushIdentity();
+      await pumpEventQueue();
+      expect(device.externalId, 'user_u2');
+      expect(driver.switches, <String>['optIn']);
+    });
+
+    test('is not charged with the failure of the first login', () async {
+      driver
+        ..loginGate = Completer<void>()
+        ..loginError = StateError('refused');
+      final Future<void> first = Notify.initializePush('user_u1');
+      await pumpEventQueue();
+      await Notify.manager.want('user_u2');
+      driver.loginGate!.complete();
+      await first;
+
+      expect(Notify.manager.pushIdentityError, isNull);
+    });
+
+    test('is seen after the permission was read too', () async {
+      driver.permissionGate = Completer<void>();
+      await Notify.initializePush('user_u1');
+      await pumpEventQueue();
+      await Notify.manager.want('user_u2');
+      driver.permissionGate!.complete();
+      driver.permissionGate = null;
+      await pumpEventQueue();
+      expect(driver.switches, isEmpty);
+
+      await Notify.manager.reconcilePushIdentity();
+      await pumpEventQueue();
+      expect(driver.switches, <String>['optIn']);
+    });
+  });
+
+  test('a sign-out before the SDK read its first state is owed one', () async {
+    // An earlier launch reported this device; nothing here can name it yet.
+    await signIn('u1');
+    launch();
+    driver.ready = false;
+    await signIn('u1');
+
+    await signOut();
+    expect(driver.switches, isEmpty);
+
+    driver.becomeReady();
+    await pumpEventQueue();
+    expect(driver.switches, <String>['optOut']);
   });
 
   group('the opt-in raises no prompt', () {
