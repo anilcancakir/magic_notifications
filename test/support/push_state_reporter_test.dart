@@ -329,6 +329,51 @@ void main() {
     );
   });
 
+  group('a prefix that is not the declared one', () {
+    /// The lines naming the prefix key.
+    Iterable<FakeLogEntry> complaints(FakeLogManager log) => log.entries.where(
+      (FakeLogEntry entry) => entry.message.contains('external_id_prefix'),
+    );
+
+    for (final (String configured, String declared) in <(String, String)>[
+      ('member_', 'user_u1'),
+      ('user', 'user_u1'),
+      ('user_', 'u1'),
+    ]) {
+      test('"$configured" for "$declared" is logged once', () async {
+        Config.set('notifications.push_state.external_id_prefix', configured);
+        final FakeLogManager log = Log.fake();
+        addTearDown(Log.unfake);
+        Http.fake();
+        useDriver();
+        signIn('u1');
+        Notify.pushState.watch();
+
+        await redeclare(declared);
+        await redeclare(declared);
+
+        expect(complaints(log), hasLength(1));
+      });
+    }
+
+    test('is not read into the matching one or another person', () async {
+      final FakeLogManager log = Log.fake();
+      addTearDown(Log.unfake);
+      Http.fake();
+      useDriver();
+      signIn('1');
+      Notify.pushState.watch();
+
+      await redeclare('user_1');
+      await redeclare('user_11');
+      await redeclare('user_2');
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(complaints(log), isEmpty);
+    });
+  });
+
   group('the report follows a reconcile pass for the signed-in person', () {
     test(
       'a pass reconciled towards user_<current id> posts one report',

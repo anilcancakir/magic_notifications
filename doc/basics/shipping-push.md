@@ -115,7 +115,7 @@ Future<void> signOut() async {
 }
 ```
 
-`watch()` reports after every identity reconcile for the signed-in person (`<external_id_prefix><Auth.id()>`, `user_` by default), whenever the driver's permission or subscription moves, and once as `unavailable` for a build with no push driver at all. A memo stops repeats. It is forgotten on every `AuthLogout`, and it does not hold for another access token: after a token change the next of those events reports again, even with the same state. Skip the release and the server keeps vouching for a handset the person has left, under their name, until its own freshness horizon expires.
+`watch()` reports after every identity reconcile for the signed-in person (`<external_id_prefix><Auth.id()>`, `user_` by default), whenever the driver's permission or subscription moves while `pushIntent` is the signed-in person's external id, and once as `unavailable` for a build with no push driver at all. A memo stops repeats. It is forgotten on every `AuthLogout`, and it does not hold for another access token: after a token change the next of those events reports again, even with the same state. Skip the release and the server keeps vouching for a handset the person has left, under their name, until its own freshness horizon expires.
 
 A release needs the network. When none was accepted for the session that ends, the server still sends to the subscription id, so `Notify.logoutPush()` also opts the device out of push:
 
@@ -155,6 +155,7 @@ Two edges remain. With the permission granted and every alert style switched off
 | Calling `Notify.pushState.release()` after `Auth.logout()` | The token is gone and the request is a guaranteed 401. Release first. |
 | Setting only one of `report_path` and `release_path` | `watch()` logs an error and stays off. Set both or neither. |
 | Signing out with `Auth.logout()` alone | Only `Notify.logoutPush()` detaches the device, and opts it out when the release failed. Call it on every sign-out. |
+| Declaring `member_42` with `external_id_prefix` left at `user_` | Nothing is reported, and one error in the log names both prefixes. Set the key to the prefix you pass to `Notify.initializePush`. |
 
 <a name="related-documentation"></a>
 ## Related Documentation

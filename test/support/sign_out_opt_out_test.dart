@@ -49,7 +49,16 @@ class _SwitchingPushDriver extends PushDriver {
   /// OneSignal's cache does: not opted in, and no permission.
   bool ready = true;
 
-  /// Reads the first state, and announces it the way the mobile driver does.
+  /// Whether a `login` leaves the identity to a later SDK event.
+  bool loginLags = false;
+
+  /// Reports the identity [externalId] the way the SDK's user observer does.
+  void announceIdentity(String externalId) {
+    device.externalId = externalId;
+    _identities.add(PushIdentityChange(externalId: externalId));
+  }
+
+  /// Reads the first state, and announces it the way the drivers do.
   void becomeReady() {
     ready = true;
     _announce();
@@ -96,7 +105,9 @@ class _SwitchingPushDriver extends PushDriver {
   Future<void> initialize(Map<String, dynamic> config) async {}
 
   @override
-  Future<void> login(String externalId) async => device.externalId = externalId;
+  Future<void> login(String externalId) async {
+    if (!loginLags) device.externalId = externalId;
+  }
 
   @override
   Future<void> logout() async => device.externalId = null;
@@ -566,6 +577,61 @@ void main() {
 
       expect(driver.switches, isEmpty);
     });
+  });
+
+  group("a person's switch on the signed-out device after a restart", () {
+    /// Signs out offline and starts the app again, with the first state
+    /// announced before anything read the stored reason.
+    Future<void> relaunchSignedOut() async {
+      await signIn('u1');
+      goOnline(online: false);
+      await signOut();
+      launch();
+      driver.ready = false;
+      driver.becomeReady();
+      await pumpEventQueue();
+    }
+
+    test('on is left on', () async {
+      await relaunchSignedOut();
+
+      await driver.optIn();
+      await pumpEventQueue();
+
+      expect(driver.switches, <String>['optIn']);
+      expect(device.disabled, isFalse);
+    });
+
+    test('on and off again is not undone by a sign-in', () async {
+      await relaunchSignedOut();
+      await driver.optIn();
+      await driver.optOut();
+      await pumpEventQueue();
+      driver.switches.clear();
+
+      goOnline(online: true);
+      await signIn('u1');
+
+      expect(driver.switches, isEmpty);
+      expect(device.disabled, isTrue);
+    });
+  });
+
+  test('an identity the SDK confirms after the pass brings the '
+      'opt-in', () async {
+    await signIn('u1');
+    goOnline(online: false);
+    await signOut();
+    goOnline(online: true);
+
+    driver.loginLags = true;
+    await signIn('u1');
+    expect(Notify.manager.isPushIdentityConverged, isFalse);
+    expect(driver.switches, <String>['optOut']);
+
+    driver.announceIdentity('user_u1');
+    await pumpEventQueue();
+    expect(driver.switches, <String>['optOut', 'optIn']);
   });
 
   group('the opt-in raises no prompt', () {

@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:magic_notifications/src/drivers/push/onesignal_js_interop_web.dart'
     as web;
+import 'package:magic_notifications/src/drivers/push/onesignal_web_driver.dart';
+import 'package:magic_notifications/src/drivers/push/push_driver.dart';
 
 /// Runs the real web interop against a stand-in SDK, so the options handed to
 /// `OneSignal.init` are read back exactly as the SDK would receive them.
@@ -48,5 +50,24 @@ void main() {
       (captured!['notificationClickHandlerAction'] as JSString).toDart,
       'focus',
     );
+  });
+
+  test('the driver announces the state init read', () async {
+    final subscription = JSObject()
+      ..['id'] = 'sub-1'.toJS
+      ..['optedIn'] = true.toJS;
+    globalContext['OneSignal'] = JSObject()
+      ..['User'] = (JSObject()..['PushSubscription'] = subscription);
+    addTearDown(() => globalContext.delete('OneSignal'.toJS));
+    final driver = OneSignalWebDriver();
+    addTearDown(driver.dispose);
+    final changes = <PushIdentityChange>[];
+    driver.onIdentityChanged.listen(changes.add);
+
+    await driver.initialize({'app_id': 'test-app-id'});
+    await pumpEventQueue();
+
+    expect(changes.single.optedIn, isTrue);
+    expect(changes.single.subscriptionId, 'sub-1');
   });
 }

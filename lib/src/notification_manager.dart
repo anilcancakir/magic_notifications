@@ -1212,7 +1212,14 @@ class NotificationManager {
     final String? reported = _blankToNull(change.externalId);
     if (reported == null) return;
 
+    final bool wasConverged = _pushIdentityConverged;
     _pushIdentityConverged = reported == _pushIntent;
+
+    // An opt-in waits for the device to carry the new person, and this event
+    // can be the only thing that says it does.
+    if (_pushIdentityConverged && !wasConverged) {
+      unawaited(_signOutOptOut.settle());
+    }
   }
 
   /// Republishes a foreground push and refreshes the list behind it.

@@ -86,27 +86,31 @@ class SignOutOptOut {
   /// for the next one, which the next identity pass or device event brings.
   Future<void> settle() => _queue = _queue.then((_) => _settle());
 
-  /// Hears the opt-in state the SDK reports, the first one it reads included.
+  /// Hears the opt-in state the SDK reports, the first one it reads included,
+  /// and settles.
+  ///
+  /// Through the queue, so a report that came before the vault answered is
+  /// judged against the stored state. That is how a new launch learns that the
+  /// opt-out of an earlier one landed.
   void onOptedInReported(bool optedIn) {
-    if (_state == _SignOutOptOutState.applied) {
-      if (!optedIn) {
-        _confirmed = true;
-      } else if (_confirmed) {
-        // Switched back on by somebody else, so the opt-out is over and a
-        // later one is the person's own.
-        _state = null;
-        _unsaved = true;
-      }
-    }
-
-    unawaited(settle());
+    _queue = _queue.then((_) => _settle(reported: optedIn));
   }
 
   /// Caught here, whatever threw: an error left in [_queue] would skip every
   /// later pass of this process.
-  Future<void> _settle() async {
+  Future<void> _settle({bool? reported}) async {
     try {
       await _load();
+      if (_state == _SignOutOptOutState.applied && reported != null) {
+        if (!reported) {
+          _confirmed = true;
+        } else if (_confirmed) {
+          // Switched back on by somebody else, so the opt-out is over and a
+          // later one is the person's own.
+          _state = null;
+          _unsaved = true;
+        }
+      }
       if (_unsaved) await _persist();
       if (_state == null) return;
 

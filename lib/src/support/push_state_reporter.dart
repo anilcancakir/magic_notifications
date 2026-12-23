@@ -104,6 +104,9 @@ class PushStateReporter {
   /// [release] before anything new was sent posts nothing.
   String? _releasedSubscriptionId;
 
+  /// Whether [_logForeignPrefix] has said its line in this process.
+  bool _hasLoggedForeignPrefix = false;
+
   /// The release currently in the air, joined by a caller arriving mid-flight.
   Future<void>? _releaseInFlight;
 
@@ -155,7 +158,10 @@ class PushStateReporter {
   ///    the session.
   /// 2. The attached driver's permission and identity streams, attached from
   ///    `NotificationManager.onPushDriverAttached` because the driver is
-  ///    normally resolved after the auth provider restored a session.
+  ///    normally resolved after the auth provider restored a session. A change
+  ///    reports only while `pushIntent` is the signed-in person's external id:
+  ///    a guest declared as nobody, and an app that never calls
+  ///    `Notify.initializePush`, report none.
   /// 3. `Auth.stateNotifier`, for a build with no driver at all. No pass is
   ///    emitted for a driver-less reconcile, so without this such a device
   ///    would report nothing for the whole session. It posts `unavailable`
@@ -258,6 +264,7 @@ class PushStateReporter {
     _lastReportedState = null;
     _lastReportedToken = null;
     _isReleased = false;
+    _hasLoggedForeignPrefix = false;
     _reportedSubscriptionId = null;
     _releasedSubscriptionId = null;
     _releaseInFlight = null;
@@ -283,12 +290,46 @@ class PushStateReporter {
     final String userId = '${Auth.id() ?? ''}';
     if (userId.isEmpty) return null;
 
+    return '$_externalIdPrefix$userId';
+  }
+
+  /// The configured prefix, or the documented one for an absent or blank
+  /// value.
+  String get _externalIdPrefix {
     final String? configured = Config.get<String>(externalIdPrefixKey)?.trim();
-    final String prefix = configured == null || configured.isEmpty
+
+    return configured == null || configured.isEmpty
         ? _defaultExternalIdPrefix
         : configured;
+  }
 
-    return '$prefix$userId';
+  /// Logs, once, an app that declares the signed-in person under another
+  /// prefix than the configured one, for which nothing is ever reported.
+  ///
+  /// [declared] can also be somebody else for a moment, on an account switch,
+  /// and one id can end in another (`user_11` for user 1). That one carries the
+  /// configured prefix followed by more of an id, and is left alone.
+  void _logForeignPrefix(String declared) {
+    if (_hasLoggedForeignPrefix) return;
+
+    final String userId = '${Auth.id()}';
+    if (!declared.endsWith(userId)) return;
+
+    final String prefix = declared.substring(
+      0,
+      declared.length - userId.length,
+    );
+    if (prefix.startsWith(_externalIdPrefix) &&
+        RegExp(r'[0-9A-Za-z]$').hasMatch(prefix)) {
+      return;
+    }
+
+    _hasLoggedForeignPrefix = true;
+    NotificationLog.error(
+      'Push state is not reported: $externalIdPrefixKey is '
+      '"$_externalIdPrefix", and the app declares this device with the prefix '
+      '"$prefix". Set the key to the prefix passed to Notify.initializePush.',
+    );
   }
 
   /// Posts the device's state when it differs from what the server accepted.
@@ -411,7 +452,14 @@ class PushStateReporter {
     if (!Auth.check()) return;
 
     final String? expected = _currentExternalId();
-    if (expected == null || pass.intent != expected) return;
+    if (expected == null) return;
+
+    final String? declared = pass.intent;
+    if (declared != expected) {
+      if (declared != null) _logForeignPrefix(declared);
+
+      return;
+    }
 
     unawaited(_report());
   }
