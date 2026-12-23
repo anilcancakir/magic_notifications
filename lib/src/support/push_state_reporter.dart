@@ -419,9 +419,10 @@ class PushStateReporter {
     );
 
     final int resets = _resets;
-    _reportsBegun++;
+    final int reportsBegun = ++_reportsBegun;
     final Object report = Object();
     _reportsInFlight[report] = person;
+    bool isSent = false;
 
     try {
       final PushDeliverySnapshot snapshot = await _manager
@@ -444,6 +445,7 @@ class PushStateReporter {
       _releasedSubscriptionId = null;
       final int memoGeneration = _memoGeneration;
 
+      isSent = true;
       final MagicResponse response = await Http.post(
         path,
         data: snapshot.toMap(),
@@ -479,7 +481,24 @@ class PushStateReporter {
       NotificationLog.error('Push delivery report failed: $error');
     } finally {
       _reportsInFlight.remove(report);
+      if (isSent && resets == _resets) _repairAfter(session, reportsBegun);
     }
+  }
+
+  /// Reports the person of now when a request sent in [session] ended in a
+  /// later one, whose own report may have reached the server before it.
+  ///
+  /// Whatever the answer was: a lost one can hide a request the server took.
+  /// While the current session has asked for a release, its sign-out is running
+  /// and a report would undo that. And without a report since [reportsBegun],
+  /// the one still to come repairs it.
+  void _repairAfter(_Session session, int reportsBegun) {
+    if (session == _session) return;
+    if (_lastReleaseSession == _session) return;
+    if (reportsBegun == _reportsBegun) return;
+
+    _dropMemo();
+    _reportDriverChange();
   }
 
   /// The hash of the access token in use, or of the last one reported with
@@ -563,18 +582,7 @@ class PushStateReporter {
     } catch (error) {
       NotificationLog.error('Push device release failed: $error');
     } finally {
-      // Whatever the answer was: a lost one can hide a release the server
-      // took. While the current session has asked for a release, this one or
-      // another, its sign-out is running and a report would undo it.
-      final bool isLate = session != _session;
-      if (isSent &&
-          isLate &&
-          resets == _resets &&
-          _lastReleaseSession != _session &&
-          reportsBegun != _reportsBegun) {
-        _dropMemo();
-        _reportDriverChange();
-      }
+      if (isSent && resets == _resets) _repairAfter(session, reportsBegun);
     }
   }
 

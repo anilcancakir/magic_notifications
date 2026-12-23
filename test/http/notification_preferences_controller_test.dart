@@ -86,6 +86,49 @@ void main() {
     });
   });
 
+  group('NotificationPreferencesController, a direct account switch', () {
+    setUp(() {
+      Auth.fake();
+      Http.fake((request) {
+        return MagicResponse(
+          data: <String, dynamic>{'data': _matrix()},
+          statusCode: 200,
+        );
+      });
+    });
+
+    tearDown(Auth.unfake);
+
+    for (final bool isAnswered in <bool>[true, false]) {
+      test('a read the next person started before the clear is made again, '
+          '${isAnswered ? 'answered' : 'in flight'}', () async {
+        await Notify.initializePush('user_A');
+
+        // The auth change: the screen reads at once, and the clear follows
+        // the declaration.
+        Auth.stateNotifier.value++;
+        final Future<void> reading = controller.fetchPreferences();
+        if (isAnswered) await reading;
+        await Notify.initializePush('user_B');
+        await reading;
+        await pumpEventQueue();
+
+        expect(controller.matrixNotifier.value, isNotEmpty);
+        expect(controller.isSuccess, isTrue);
+      });
+    }
+
+    test('a sign-out does not read again for the person leaving', () async {
+      await Notify.initializePush('user_A');
+      await controller.fetchPreferences();
+
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(controller.matrixNotifier.value, isEmpty);
+    });
+  });
+
   group('NotificationPreferencesController — a session that ends mid-request', () {
     test(
       'a fetch in flight at sign-out cannot publish the previous matrix',

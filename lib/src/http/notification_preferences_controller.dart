@@ -5,6 +5,7 @@ import 'package:magic/magic.dart';
 
 import '../facades/notify.dart';
 import '../support/notification_log.dart';
+import '../support/read_owner.dart';
 
 /// Controller behind the notification preference matrix.
 ///
@@ -82,7 +83,12 @@ class NotificationPreferencesController extends MagicController
     // `setEmpty`, not `setSuccess(false)`: see the same line in
     // `NotificationsListController._clearSession`.
     setEmpty();
+    if (_reader?.isDeclaredSince ?? false) unawaited(fetchPreferences());
   }
+
+  /// Who started the last read, so a clear that took the matrix of the person
+  /// who just signed in reads it again.
+  ReadOwner? _reader;
 
   /// The session a read or a write belongs to.
   ///
@@ -108,6 +114,7 @@ class NotificationPreferencesController extends MagicController
   Future<void> fetchPreferences() async {
     if (_isFetching) return;
     _isFetching = true;
+    _reader = ReadOwner.now();
     final int session = _session;
     setLoading();
 

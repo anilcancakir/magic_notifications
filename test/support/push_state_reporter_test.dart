@@ -177,6 +177,15 @@ class _LateReleases extends FakeNetworkDriver {
   /// What the server took, in order.
   final List<String> taken = <String>[];
 
+  /// Whether a report reaches the server only once the test lets it through
+  /// [heldReports].
+  bool holdReports = false;
+
+  final List<Completer<void>> heldReports = <Completer<void>>[];
+
+  /// Whether the server takes a report and its answer is lost.
+  bool loseReportAnswers = false;
+
   /// Whether a report is taken at once and its answer waits in [heldAnswers].
   bool holdAnswers = false;
 
@@ -196,8 +205,14 @@ class _LateReleases extends FakeNetworkDriver {
       taken.add('release');
       if (loseAnswers) return Http.response(null, 0);
     } else if (url.endsWith('/push-state')) {
+      if (holdReports) {
+        final Completer<void> report = Completer<void>();
+        heldReports.add(report);
+        await report.future;
+      }
       registered = (data as Map<String, dynamic>)['external_id'] as String?;
       taken.add('report');
+      if (loseReportAnswers) return Http.response(null, 0);
       if (holdAnswers) {
         final Completer<void> answer = Completer<void>();
         heldAnswers.add(answer);
@@ -1195,6 +1210,58 @@ void main() {
 
         expect(network.registered, 'user_u1', reason: '$offset turns');
       }
+    });
+
+    for (final bool loseAnswer in <bool>[false, true]) {
+      test('a report the server takes after the next person leaves them '
+          'registered${loseAnswer ? ', its answer lost' : ''}', () async {
+        final _LateReleases network = _LateReleases()..holdReports = true;
+        Magic.app.setInstance('network', network);
+        useDriver();
+        await declareIdentity();
+        final Completer<void> late = network.heldReports.single;
+        network.holdReports = false;
+
+        await Notify.logoutPush();
+        await Auth.logout();
+        signIn('u2');
+        await redeclare('user_u2');
+        expect(network.registered, 'user_u2');
+
+        network.loseReportAnswers = loseAnswer;
+        late.complete();
+        // The lost answer is the late one's alone.
+        await Future<void>.value();
+        network.loseReportAnswers = false;
+        await pumpEventQueue();
+
+        expect(network.registered, 'user_u2');
+        expect(network.taken, <String>['report', 'report', 'report']);
+      });
+    }
+
+    test('a late report repairs nothing in a sign-out', () async {
+      final _LateReleases network = _LateReleases()..holdReports = true;
+      Magic.app.setInstance('network', network);
+      useDriver();
+      await declareIdentity();
+      final Completer<void> late = network.heldReports.single;
+      network.holdReports = false;
+      await Notify.logoutPush();
+      await Auth.logout();
+      signIn('u2');
+      await redeclare('user_u2');
+
+      final Future<void> release = Notify.pushState.release();
+      await pumpEventQueue();
+      late.complete();
+      await pumpEventQueue();
+      network.held.single.complete();
+      await release;
+      await pumpEventQueue();
+
+      expect(network.taken, <String>['report', 'report', 'release']);
+      expect(Notify.pushState.mayBeRegistered, isTrue);
     });
 
     test('one cut off by a reset repairs nothing after it', () async {

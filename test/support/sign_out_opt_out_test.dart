@@ -236,7 +236,7 @@ class _SlowVault extends MagicVaultService {
 }
 
 /// A server that keeps one owner per device, whose releases are scoped to the
-/// person asking. It takes a report at once and a release some turns later.
+/// person asking. It takes a request some turns after it was sent.
 class _Server extends FakeNetworkDriver {
   _Server(this._random, {this.owner});
 
@@ -260,6 +260,7 @@ class _Server extends FakeNetworkDriver {
       await _wait(_random.nextInt(6));
       if (owner == person) owner = null;
     } else {
+      await _wait(_random.nextInt(6));
       final Map<String, dynamic> body = data as Map<String, dynamic>;
       if (body['external_id'] == person) owner = person;
     }
@@ -1286,6 +1287,53 @@ void main() {
         }, reason: 'after $turns turns');
         expect(Notify.manager.pushIntent, isNull);
       }
+    });
+
+    test('a device switched on in the middle of a sign-out is owed an opt-out '
+        'of its own', () async {
+      await signedIn(owed: true);
+      await Notify.logoutPush();
+      await settled();
+      expect(device.disabled, isTrue);
+
+      // `u2` waits for the permission, so the opt-out of `u1` still stands and
+      // the sign-out of `u2` owes none of its own.
+      device.permission = PushPermissionState.denied;
+      holdSession('u2');
+      await Notify.initializePush('user_u2');
+      await settled();
+      vault.removeTurns = 20;
+      final Future<void> leaving = Notify.logoutPush();
+      await _wait(3);
+      expect(Notify.manager.pushIntent, isNull);
+
+      device.disabled = false;
+      driver.changePermission(PushPermissionState.authorized);
+      await leaving;
+      await settled();
+
+      expectNobody(optedOut: true, reason: 'switched on meanwhile');
+    });
+
+    test('a sign-in while the reason is written switches nothing', () async {
+      await signedIn(owed: true);
+      final Future<void> leaving = Notify.logoutPush();
+      while (vault.values[SignOutOptOut.vaultKey] == null) {
+        await _wait(1);
+      }
+      // `owed` is stored; `applied` takes long enough for somebody to sign in.
+      vault.putTurns = 20;
+      await leaving;
+      await _wait(3);
+      expect(vault.values[SignOutOptOut.vaultKey], 'owed');
+
+      vault.putTurns = 1;
+      holdSession('u2');
+      await Notify.initializePush('user_u2');
+      await settled();
+
+      expect(driver.switches, isEmpty);
+      expectHeldBy('u2', reason: 'signed in during the write');
     });
 
     test('any order of calls ends as the last one says', () async {
