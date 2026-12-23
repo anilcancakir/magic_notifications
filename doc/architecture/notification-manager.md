@@ -318,7 +318,7 @@ Future<void> markAsRead(String id) async {
 
   // 2. Sync with the backend
   try {
-    await Http.post('/notifications/$id/read');
+    await Http.post('/notifications/${Uri.encodeComponent(id)}/read');
   } catch (e) {
     NotificationLog.error('Failed to mark notification as read: $e');
     // 3. Rollback on failure
@@ -340,7 +340,7 @@ Future<void> deleteNotification(String id) async {
   _notificationController.add(_notifications);
 
   try {
-    await Http.delete('/notifications/$id');
+    await Http.delete('/notifications/${Uri.encodeComponent(id)}');
   } catch (e) {
     NotificationLog.error('Failed to delete notification: $e');
     _notifications.addAll(removed);
