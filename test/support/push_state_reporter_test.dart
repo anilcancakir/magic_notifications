@@ -136,6 +136,9 @@ class _User extends Model with Authenticatable {
 class _HeldReports extends FakeNetworkDriver {
   final List<Completer<void>> held = <Completer<void>>[];
 
+  /// Whether a held report loses its answer.
+  bool failReports = false;
+
   void answer() {
     for (final Completer<void> report in held) {
       report.complete();
@@ -153,6 +156,7 @@ class _HeldReports extends FakeNetworkDriver {
       final Completer<void> report = Completer<void>();
       held.add(report);
       await report.future;
+      if (failReports) return Http.response(null, 0);
     }
 
     return super.post(url, data: data, headers: headers);
@@ -968,6 +972,25 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(Notify.pushState.mayBeRegistered, isTrue);
       network.answer();
+    });
+
+    test('a report that overlaps a release of no subscription does '
+        'too', () async {
+      final _HeldReports network = _HeldReports();
+      Magic.app.setInstance('network', network);
+      final _ReportingPushDriver driver = useDriver();
+      await declareIdentity();
+      driver.announceState();
+      await pumpEventQueue();
+      driver.subscriptionId = null;
+
+      // The report in the air names the id the device had a moment ago.
+      await Notify.pushState.release();
+      network.failReports = true;
+      network.answer();
+      await pumpEventQueue();
+
+      expect(Notify.pushState.mayBeRegistered, isTrue);
     });
 
     test('a refused release can be tried again', () async {

@@ -422,6 +422,9 @@ class PushStateReporter {
     if (path == null) return;
     if (!Auth.check()) return;
 
+    final int reportsBegun = _reportsBegun;
+    final bool isAlone = _reportsInFlight.isEmpty;
+
     try {
       // 2. Which device this is. The manager's read answers `unavailable` with
       //    no ids for a driver that throws rather than failing the sign-out.
@@ -431,8 +434,11 @@ class PushStateReporter {
           snapshot.subscriptionId ?? _reportedSubscriptionId;
       if (subscriptionId == null) {
         // No subscription is nothing to send to; no answer, or one from before
-        // the SDK read its state, is not the same.
-        if (_manager.isPushStateKnown &&
+        // the SDK read its state, is not the same. Nor is one with a report
+        // in the air, which can name the id the device had until now.
+        if (isAlone &&
+            reportsBegun == _reportsBegun &&
+            _manager.isPushStateKnown &&
             snapshot.reachability != PushReachability.unavailable) {
           _isReleased = true;
         }
@@ -440,9 +446,6 @@ class PushStateReporter {
         return;
       }
       if (subscriptionId == _releasedSubscriptionId) return;
-
-      final int reportsBegun = _reportsBegun;
-      final bool isAlone = _reportsInFlight.isEmpty;
 
       final MagicResponse response = await Http.post(
         path,
