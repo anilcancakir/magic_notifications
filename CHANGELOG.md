@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **The delete button of a notification row is 44 by 44 to touch.** It was 42 wide and 34 high, small for a thumb on a phone. The row keeps its height, and the text column gives up 6 pixels. (`lib/src/ui/views/notifications_list_view.dart`, `test/ui/views/notifications_list_view_test.dart`)
+- **The delete button of a notification row is 44 by 44 to touch.** It was 42 wide and 34 high, small for a thumb on a phone. The text column gives up 6 pixels, and the row keeps its height unless the text then needs another line. (`lib/src/ui/views/notifications_list_view.dart`, `test/ui/views/notifications_list_view_test.dart`)
 
 ## [1.3.2] - 2026-12-24
 
