@@ -490,7 +490,9 @@ class _NotificationsListViewState
                 }
               },
               child: WDiv(
-                className: 'p-2 ml-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20',
+                className:
+                    'w-11 h-11 ml-1 flex items-center justify-center rounded-lg '
+                    'hover:bg-red-50 dark:hover:bg-red-900/20',
                 child: WIcon(
                   Icons.delete_outline,
                   // The hover tone needs its `dark:` peer like every other
