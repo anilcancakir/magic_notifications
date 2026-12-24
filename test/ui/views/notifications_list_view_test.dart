@@ -490,6 +490,43 @@ void main() {
     });
   });
 
+  testWidgets('the delete control answers a tap anywhere in 44 by 44', (
+    tester,
+  ) async {
+    fakeNotifications([
+      makeNotificationMap(id: '1', title: 'Monitor Down', body: 'Body'),
+    ]);
+
+    int asked = 0;
+    await tester.pumpWidget(
+      wrap(
+        NotificationsListView(
+          onDelete: (String id) async {
+            asked++;
+
+            return false;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final Offset centre = tester.getCenter(find.byIcon(Icons.delete_outline));
+    for (final Offset edge in const <Offset>[
+      Offset(-21.5, 0),
+      Offset(21.5, 0),
+      Offset(0, -21.5),
+      Offset(0, 21.5),
+    ]) {
+      asked = 0;
+      await tester.tapAt(centre + edge);
+      await tester.pump();
+
+      expect(asked, 1, reason: 'a tap $edge from the glyph');
+    }
+  });
+
   testWidgets('the delete control has an accessible name', (tester) async {
     // The control is a bare glyph, so without a semantic label a screen reader
     // announced "button" on every row with nothing saying what it does, and an
