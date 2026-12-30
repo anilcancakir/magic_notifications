@@ -1,3 +1,5 @@
+import 'package:magic/magic.dart' show MagicResponse;
+
 /// Base exception for notification errors
 class NotificationException implements Exception {
   /// Error message
@@ -6,7 +8,15 @@ class NotificationException implements Exception {
   /// Optional error code
   final String? code;
 
-  const NotificationException(this.message, {this.code});
+  /// The answer that made the call fail, or `null` when there was none.
+  ///
+  /// A failed page read carries it: the answer that was not a 2xx, and the 2xx
+  /// whose body could not be decoded. A request that never reached the backend
+  /// answers status `0` with magic's own driver. [toString] leaves it out,
+  /// because the body is the backend's and may hold personal data.
+  final MagicResponse? response;
+
+  const NotificationException(this.message, {this.code, this.response});
 
   @override
   String toString() =>

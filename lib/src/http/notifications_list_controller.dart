@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:magic/magic.dart';
 
+import '../exceptions/notification_exception.dart';
 import '../facades/notify.dart';
 import '../models/paginated_notifications.dart';
 import '../support/notification_log.dart';
@@ -40,6 +41,17 @@ class NotificationsListController extends MagicController
 
   /// The page number the last successful read landed on.
   int get currentPage => _currentPage;
+
+  NotificationException? _lastFailure;
+
+  /// Why the last read failed, or `null` after a read that succeeded, before
+  /// the first one and once the session ends.
+  ///
+  /// [NotificationException.response] tells the cases apart: status `0` or no
+  /// answer at all is a connection that failed, `503` the backend in
+  /// maintenance, another `5xx` an error of its own. It stays while a retry is
+  /// loading, so a screen does not lose its reason in between.
+  NotificationException? get lastFailure => _lastFailure;
 
   /// Drops the previous person's rows when the session ends.
   ///
@@ -83,6 +95,7 @@ class NotificationsListController extends MagicController
     final ({int page, ReadOwner owner})? read = _lastRead;
     _session++;
     _currentPage = 1;
+    _lastFailure = null;
     pageNotifier.value = null;
 
     // `setEmpty`, not `setSuccess(false)`: the argument to `setSuccess` is the
@@ -128,6 +141,7 @@ class NotificationsListController extends MagicController
       if (session != _session) return;
 
       _currentPage = page;
+      _lastFailure = null;
       pageNotifier.value = result;
       setSuccess(true);
     } catch (e, stackTrace) {
@@ -140,6 +154,9 @@ class NotificationsListController extends MagicController
       // way to explain.
       if (session != _session) return;
 
+      _lastFailure = e is NotificationException
+          ? e
+          : NotificationException('$e');
       setError(trans('notifications.load_failed'));
     }
   }

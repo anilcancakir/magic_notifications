@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **A screen of your own over the notification list can say why a read failed.** `NotificationsListController.lastFailure` keeps the `NotificationException` of the last failed read, and `NotificationException.response` the backend's answer: status `0` for a connection that failed, `503` for maintenance, another `5xx` for an error of its own. It is `null` again after a read that succeeds and once the session ends. The error state and its message are as before, and `toString()` leaves the answer out.
+
+### Changed
+
+- **magic 2 is allowed: the range is `>=1.3.0 <3.0.0`.** Nothing changes for an app that stays on magic 1. An app that moves to magic 2 reads its upgrade guide first. (`pubspec.yaml`)
+
 ## [1.3.3] - 2026-12-24
 
 ### Fixed

@@ -2,7 +2,7 @@
 
 > Notifications for Magic apps: the `Notify` facade reads the inbox your Laravel backend creates (`GET /notifications`), ships list, preferences and bell widgets, wires OneSignal push on iOS, Android and web, and takes new rows over a `magic_socket` channel with polling as the fallback. Two channels: `database` (the backend writes, the client reads) and `push` (self-addressed test send, off by default). There is no mail channel.
 
-**Stack**: Flutter >=3.47.0 · Dart >=3.13.0 · Requires `magic` ^1.3.0 · Runtime deps: `magic`, `magic_socket`, `dowel`, `onesignal_flutter`, `wind_kit`, `material_ui`, `app_settings`, `meta`. No mocking library.
+**Stack**: Flutter >=3.47.0 · Dart >=3.13.0 · Requires `magic` >=1.3.0 <3.0.0 · Runtime deps: `magic`, `magic_socket`, `dowel`, `onesignal_flutter`, `wind_kit`, `material_ui`, `app_settings`, `meta`. No mocking library.
 
 **Setup**:
 
@@ -50,7 +50,8 @@ The package declares no push identity: the app calls `initializePush` after sign
 - `NotificationManager`: `pushPromptAdvice(declinedAt:)` (`PushPromptAdvice`, `PushPromptAction`), `onPushReceived`, `onPushClicked`, `onPushIdentityReconciled`, `onPushDriverAttached`, `pushDeliverySnapshot()`, `registerChannel`, `hasChannel`.
 - Models: `DatabaseNotification`, `PaginatedNotifications`, `NotificationPreference`, `ChannelPreference`, `PushMessage`, `PushUserAttributes`, `PushSubscription`, `PushPermissionState`, `PushDeliverySnapshot`, `PushIdentityReconciled`.
 - Widgets: `NotificationsListView`, `NotificationPreferencesView` (both registered in `Notify.view` as `notifications.list` and `notifications.preferences`), `NotificationDropdown`, `PushPrompt`, `PushPromptHost(declinedVaultKey:)`, `PushOffNotice(onOpenPreferences:)`, `NotificationViewRegistry` (`register`, `slot`, `hasOverride`, `make`).
-- `NotificationException(message, {code})`, `UnsupportedPlatformException`.
+- `NotificationsListController.instance` (for a list screen of your own): `loadPage(page)`, `pageNotifier`, `currentPage`, `isError`, `lastFailure` (the `NotificationException` of the last failed read).
+- `NotificationException(message, {code, response})`, `UnsupportedPlatformException`.
 - CLI (`dart run magic:dowel notifications:<command>`, after `plugin:install`; `package:magic_notifications/cli.dart` carries only the dowel provider): `install`, `configure`, `doctor`, `test`, `channels`, `publish`, `uninstall`. `doctor` and `channels` are read-only MCP tools.
 
 ## Platforms
