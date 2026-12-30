@@ -11,9 +11,11 @@ class NotificationException implements Exception {
   /// The answer that made the call fail, or `null` when there was none.
   ///
   /// A failed page read carries it: the answer that was not a 2xx, and the 2xx
-  /// whose body could not be decoded. A request that never reached the backend
-  /// answers status `0` with magic's own driver. [toString] leaves it out,
-  /// because the body is the backend's and may hold personal data.
+  /// whose JSON is not a notification page. Status `0` is the answer of magic's
+  /// own driver when nothing readable arrived: no connection, a timeout, or a
+  /// body that is not valid JSON, whatever its real status was. [toString]
+  /// leaves it out, because the body is the backend's and may hold personal
+  /// data.
   final MagicResponse? response;
 
   const NotificationException(this.message, {this.code, this.response});
