@@ -49,9 +49,9 @@ class NotificationsListController extends MagicController
   ///
   /// [NotificationException.response] tells the cases apart: status `0` or no
   /// answer at all means nothing readable arrived (no connection, a timeout, a
-  /// body that is not valid JSON), `503` the backend in maintenance, another
-  /// `5xx` an error of its own. It stays while a retry is loading, so a screen
-  /// does not lose its reason in between.
+  /// body labelled as JSON that is not valid JSON), `503` the backend in
+  /// maintenance, another `5xx` an error of its own. It stays while a retry is
+  /// loading, so a screen does not lose its reason in between.
   NotificationException? get lastFailure => _lastFailure;
 
   /// Drops the previous person's rows when the session ends.

@@ -306,8 +306,8 @@ import 'package:magic_notifications/magic_notifications.dart';
 /// What a list screen of your own says when the inbox could not be read.
 String failureKey(NotificationsListController list) {
   // Status 0 is magic's answer when nothing readable arrived: no connection, a
-  // timeout, or a body that is not valid JSON. No answer at all is a read that
-  // threw.
+  // timeout, or a body labelled as JSON that is not valid JSON. No answer at
+  // all is a read that threw.
   return switch (list.lastFailure?.response?.statusCode) {
     null || 0 => 'inbox.offline',
     401 => 'inbox.signed_out',
