@@ -32,7 +32,7 @@
 | Import | `package:magic_notifications/magic_notifications.dart` |
 | Entry points | `Notify` (facade), `NotificationServiceProvider` (wiring), `NotificationManager`, `Notification` and `Notifiable`, `DatabaseChannel` and `PushChannel`, `PushDriver` and `OneSignalDriver`, `NotificationsListView`, `NotificationPreferencesView`, `NotificationDropdown`, `PushPrompt`; `notifications:*` (CLI) |
 | Platforms | The inbox runs wherever Flutter does. Push runs on iOS and Android (OneSignal SDK) and on web (OneSignal Web SDK); on tvOS and elsewhere `PushDriver.isSupported` is `false` and reachability reads `unavailable`. |
-| Requires | Dart >=3.13, Flutter >=3.47, `magic` ^1.3.0, a backend that serves the notification endpoints |
+| Requires | Dart >=3.13, Flutter >=3.47, `magic` >=1.3.0 <3.0.0, a backend that serves the notification endpoints |
 | Dependencies | `magic`, `magic_socket`, `dowel`, `onesignal_flutter`, `wind_kit`, `material_ui`, `app_settings`, `meta` |
 | License | MIT |
 
@@ -229,6 +229,8 @@ void boot() {
   });
 }
 ```
+
+A list screen of your own reads `NotificationsListController.instance`: `pageNotifier` for the rows, `isError` and `lastFailure` for a read that failed. `lastFailure?.response?.statusCode` is `0` or `null` when no readable answer arrived (no connection, a timeout, a body labelled as JSON that is not valid JSON), `503` in maintenance and another `5xx` for an error of the backend.
 
 `Notify.view` is a `NotificationViewRegistry` holding `notifications.list` (`NotificationsListView`) and `notifications.preferences` (`NotificationPreferencesView`); register over a key to wrap or replace it, and `Notify.view.slot` supplies a type icon. `NotificationDropdown` is the bell with an unread badge ([Notification Dropdown](https://anilcancakir.com/magic/docs/notifications/basics/notification-dropdown)). The package ships no translation catalogue: a host adds every key the screens, the dropdown and `PushPrompt` read to every locale, and a missing key renders as itself ([Translation Keys](https://anilcancakir.com/magic/docs/notifications/basics/preferences#translation-keys) lists them all). The preferences screen needs `GET` and `PUT /notification-preferences` on the backend.
 

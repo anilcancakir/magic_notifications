@@ -1,8 +1,9 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:magic/magic.dart' hide TextDirection;
+import 'package:magic/magic.dart';
 import 'package:magic_notifications/magic_notifications.dart';
 
 import '../test_helper.dart';
@@ -21,7 +22,7 @@ class _HostListView extends MagicView<_HostController> {
         NotificationsListController.instance;
 
     return Directionality(
-      textDirection: TextDirection.ltr,
+      textDirection: ui.TextDirection.ltr,
       child: ListenableBuilder(
         listenable: list.pageNotifier,
         builder: (BuildContext context, _) =>
@@ -448,6 +449,103 @@ void main() {
       expect(controller.isSuccess, isFalse);
     });
   });
+  group('the last failure', () {
+    test('is null before any read', () {
+      expect(controller.lastFailure, isNull);
+    });
+
+    for (final int status in <int>[0, 500, 503]) {
+      test('keeps the answer of a $status', () async {
+        _fakeAnswer(status, <String, dynamic>{'message': 'answer of $status'});
+
+        await controller.loadPage(1);
+
+        final MagicResponse? response = controller.lastFailure?.response;
+        expect(controller.isError, isTrue);
+        expect(controller.lastFailure?.code, 'NOTIFICATIONS_FETCH_FAILED');
+        expect(response?.statusCode, status);
+        expect(response?.data, <String, dynamic>{
+          'message': 'answer of $status',
+        });
+      });
+    }
+
+    test('keeps the answer of a body that cannot be decoded', () async {
+      _fakeAnswer(200, <String, dynamic>{'data': 'not a list'});
+
+      await controller.loadPage(1);
+
+      expect(controller.lastFailure?.code, 'NOTIFICATIONS_DECODE_FAILED');
+      expect(controller.lastFailure?.response?.statusCode, 200);
+    });
+
+    test('has no answer when the read threw', () async {
+      Http.fake((_) => throw StateError('connection closed'));
+
+      await controller.loadPage(1);
+
+      expect(controller.lastFailure, isNotNull);
+      expect(controller.lastFailure?.response, isNull);
+    });
+
+    test('is gone after a read that succeeds', () async {
+      _fakeAnswer(503);
+      await controller.loadPage(1);
+      expect(controller.lastFailure, isNotNull);
+
+      _fakeAnswer(200, <String, dynamic>{
+        'data': <Map<String, dynamic>>[],
+        'meta': <String, dynamic>{'current_page': 1, 'last_page': 1},
+      });
+      await controller.loadPage(1);
+
+      expect(controller.isSuccess, isTrue);
+      expect(controller.lastFailure, isNull);
+    });
+
+    test('is gone when the session ends', () async {
+      _fakeAnswer(500);
+      await controller.loadPage(1);
+      expect(controller.lastFailure, isNotNull);
+
+      await Notify.logoutPush();
+      await pumpEventQueue();
+
+      expect(controller.lastFailure, isNull);
+    });
+
+    test('of a read the previous person started is not kept', () async {
+      final _GatedNetworkDriver network = _GatedNetworkDriver();
+      Magic.app.setInstance('network', network);
+      final Future<void> reading = controller.loadPage(1);
+      await Future<void>.delayed(Duration.zero);
+
+      await Notify.logoutPush();
+      network.fail(500);
+      await reading;
+
+      expect(controller.lastFailure, isNull);
+      expect(controller.isError, isFalse);
+    });
+
+    test('never prints the body of the answer', () async {
+      _fakeAnswer(500, <String, dynamic>{'message': 'private words'});
+
+      await controller.loadPage(1);
+
+      expect('${controller.lastFailure}', isNot(contains('private words')));
+    });
+  });
+}
+
+/// Fakes a notification endpoint that answers [statusCode] with [data].
+void _fakeAnswer(int statusCode, [Map<String, dynamic>? data]) {
+  Http.fake(
+    (_) => MagicResponse(
+      data: data ?? <String, dynamic>{},
+      statusCode: statusCode,
+    ),
+  );
 }
 
 /// A network driver whose reads hang until the test answers them.
@@ -467,6 +565,16 @@ class _GatedNetworkDriver extends FakeNetworkDriver {
     _pending.add(completer);
 
     return completer.future;
+  }
+
+  /// Answers the oldest read still waiting with [statusCode] and no rows.
+  void fail(int statusCode) {
+    expect(_pending, isNotEmpty, reason: 'No read was waiting for an answer.');
+    _pending
+        .removeAt(0)
+        .complete(
+          MagicResponse(data: <String, dynamic>{}, statusCode: statusCode),
+        );
   }
 
   /// Answers the oldest read still waiting with [rows].

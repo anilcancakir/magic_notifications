@@ -605,6 +605,7 @@ class NotificationManager {
         page,
         'the backend answered ${response.statusCode}',
         code: 'NOTIFICATIONS_FETCH_FAILED',
+        response: response,
       );
     }
 
@@ -613,7 +614,12 @@ class NotificationManager {
     try {
       return PaginatedNotifications.fromMap(response.data);
     } catch (e) {
-      _failedPageRead(page, '$e', code: 'NOTIFICATIONS_DECODE_FAILED');
+      _failedPageRead(
+        page,
+        '$e',
+        code: 'NOTIFICATIONS_DECODE_FAILED',
+        response: response,
+      );
     }
   }
 
@@ -621,11 +627,16 @@ class NotificationManager {
   ///
   /// Returns [Never], so each call site reads as the end of that path and the
   /// success path stays the only one that produces a page.
-  Never _failedPageRead(int page, String reason, {required String code}) {
+  Never _failedPageRead(
+    int page,
+    String reason, {
+    required String code,
+    MagicResponse? response,
+  }) {
     final String message = 'Failed to read notifications page $page: $reason.';
     NotificationLog.error(message);
 
-    throw NotificationException(message, code: code);
+    throw NotificationException(message, code: code, response: response);
   }
 
   /// Alias for fetchNotifications() for convenience.

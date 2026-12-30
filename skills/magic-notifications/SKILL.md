@@ -20,7 +20,7 @@ dart run magic:dowel notifications:install
 dart run magic:dowel notifications:doctor
 ```
 
-Requires Dart >=3.13, Flutter >=3.47 and `magic` ^1.3.0. `plugin:install` registers `NotificationServiceProvider` in `lib/config/app.dart` and the commands with dowel; the package has no executable, so a command exists only after it. `notifications:install` writes `lib/config/notifications.dart` and the platform files, and wires `lib/main.dart`. Import only the barrel: `package:magic_notifications/magic_notifications.dart`.
+Requires Dart >=3.13, Flutter >=3.47 and `magic` >=1.3.0 <3.0.0. `plugin:install` registers `NotificationServiceProvider` in `lib/config/app.dart` and the commands with dowel; the package has no executable, so a command exists only after it. `notifications:install` writes `lib/config/notifications.dart` and the platform files, and wires `lib/main.dart`. Import only the barrel: `package:magic_notifications/magic_notifications.dart`.
 
 ## Provider and config rules
 
@@ -40,7 +40,7 @@ Requires Dart >=3.13, Flutter >=3.47 and `magic` ^1.3.0. `plugin:install` regist
 
 ## Inbox rules
 
-1. `fetchNotifications()` logs a failure and keeps the held list; `fetchPaginatedNotifications` throws `NotificationException` (`NOTIFICATIONS_FETCH_FAILED`, `NOTIFICATIONS_DECODE_FAILED`), so an empty page always means an empty inbox. `unreadCount()` returns `0` on any failure.
+1. `fetchNotifications()` logs a failure and keeps the held list; `fetchPaginatedNotifications` throws `NotificationException` (`NOTIFICATIONS_FETCH_FAILED`, `NOTIFICATIONS_DECODE_FAILED`), so an empty page always means an empty inbox. A failed page read carries the backend's answer in `NotificationException.response`, and `NotificationsListController.instance.lastFailure` keeps that exception for a screen of your own (status `0` or no answer: no connection, a timeout or a body labelled as JSON that is not valid JSON; `503`: maintenance). `unreadCount()` returns `0` on any failure.
 2. A row decodes only when `data` carries string `title` and `body`; one bad row fails the whole list.
 3. The client sends `page` and `per_page` and reads `meta.current_page`, `last_page`, `per_page` and `total`. `unread-count` answers `{"count": n}`; `{"data": {"count": n}}` is read too, and any other shape reads as `0`.
 4. `markAsRead` and `markAllAsRead` change the held list first and refetch when the request throws. Magic's `Http` returns an error status as a `MagicResponse` instead of throwing, so an HTTP failure is not rolled back. `deleteNotification` restores the row and rethrows; a caller wanting silence adds a `catch`.

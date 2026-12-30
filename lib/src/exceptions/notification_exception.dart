@@ -1,3 +1,5 @@
+import 'package:magic/magic.dart' show MagicResponse;
+
 /// Base exception for notification errors
 class NotificationException implements Exception {
   /// Error message
@@ -6,7 +8,17 @@ class NotificationException implements Exception {
   /// Optional error code
   final String? code;
 
-  const NotificationException(this.message, {this.code});
+  /// The answer that made the call fail, or `null` when there was none.
+  ///
+  /// A failed page read carries it: the answer that was not a 2xx, and the 2xx
+  /// whose body is not a notification page. Status `0` is the answer of magic's
+  /// own driver when nothing readable arrived: no connection, a timeout, or a
+  /// body labelled as JSON that is not valid JSON, whatever its real status
+  /// was. [toString] leaves it out, because the body is the backend's and may
+  /// hold personal data.
+  final MagicResponse? response;
+
+  const NotificationException(this.message, {this.code, this.response});
 
   @override
   String toString() =>

@@ -298,6 +298,28 @@ The stream emits when:
 3. A realtime frame arrives.
 4. The session is cleared, on sign-out or an account switch, which empties the list so the next person never sees the previous person's rows.
 
+A list screen of your own reads its rows through `NotificationsListController`, which keeps why the read that finished last failed:
+
+```dart
+import 'package:magic_notifications/magic_notifications.dart';
+
+/// What a list screen of your own says when the inbox could not be read.
+String failureKey(NotificationsListController list) {
+  // Status 0 is magic's answer when nothing readable arrived: no connection, a
+  // timeout, or a body labelled as JSON that is not valid JSON. No answer at
+  // all is a read that threw.
+  return switch (list.lastFailure?.response?.statusCode) {
+    null || 0 => 'inbox.offline',
+    401 => 'inbox.signed_out',
+    503 => 'inbox.maintenance',
+    // Every other answer, a 2xx that is not a notification page included.
+    _ => 'inbox.server_error',
+  };
+}
+```
+
+`lastFailure` is `null` again after a read that succeeds and once the session ends, and it stays while a retry is loading. Its `response` holds the backend's body: show the person your own words, not that body, and keep it out of your logs.
+
 <a name="optimistic"></a>
 ## Optimistic Updates with Rollback
 
