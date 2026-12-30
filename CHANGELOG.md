@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-30
+
 ### Added
 
 - **A screen of your own over the notification list can say why a read failed.** `NotificationsListController.lastFailure` keeps the `NotificationException` of the last failed read, and `NotificationException.response` the backend's answer: status `0` when no readable answer arrived (no connection, a timeout, a body labelled as JSON that is not valid JSON), `503` for maintenance, another `5xx` for an error of its own. It is `null` again after a read that succeeds and once the session ends. The error state and its message are as before, and `toString()` leaves the answer out. A class that `implements` one of the two, such as a handwritten fake, adds the new getter.
